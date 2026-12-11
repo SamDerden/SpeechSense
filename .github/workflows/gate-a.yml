@@ -55,6 +55,7 @@ jobs:
       - name: Download original dataset without publishing it
         run: python data/download_dataset.py
       - name: Bounded real pretrained model smoke and resume
+        id: baseline
         shell: bash
         run: |
           set -euo pipefail
@@ -80,7 +81,7 @@ jobs:
                   exec(compile("".join(c["source"]),f"OOD cell {i}","exec"),scope)
           PY
       - name: Real-data technique probes on tiny
-        if: matrix.model == 'tiny'
+        if: ${{ !cancelled() && matrix.model == 'tiny' && steps.baseline.outcome == 'success' }}
         shell: bash
         run: |
           set -uo pipefail
