@@ -31,6 +31,8 @@ def main():
     p.add_argument("--data")
     p.add_argument("--out",required=True)
     p.add_argument("--mode",choices=["PREFLIGHT","SMOKE","CLASSICAL","NEURAL","TRANSFORMERS_BASELINE","TRANSFORMERS_ADVANCED","RESUME","EXPORT","FULL","FINAL_EVALUATION"],default="PREFLIGHT")
+    p.add_argument("--download-embeddings",action="store_true",help="Allow downloading original pretrained vector files")
+    p.add_argument("--private-resume-export",action="store_true",help="Private bundle includes generated training text; never publish")
     p.add_argument("--smoke",action="store_true",help="Compatibility alias for SMOKE")
     a = p.parse_args()
     mode = "SMOKE" if a.smoke else a.mode
@@ -39,8 +41,10 @@ def main():
     if mode in ("FULL","FINAL_EVALUATION"):
         raise PermissionError("GATE A/B approval and final protocol required; full mode not accepted yet")
     if mode=="EXPORT":
-        target=root.parent/(root.name+"_export.zip")
-        exclude={"augmentation.csv","augmentation_effective.csv","train.csv","validation.csv","test.csv","ft_train.txt"}
+        target=root.parent/(root.name+("_private_resume.zip" if a.private_resume_export else "_export.zip"))
+        exclude={"train.csv","validation.csv","test.csv","ft_train.txt"}
+        if not a.private_resume_export:
+            exclude.update({"augmentation.csv","augmentation_effective.csv"})
         checksums={}
         with zipfile.ZipFile(target.with_suffix(".tmp"),"w",compression=zipfile.ZIP_STORED) as z:
             for f in sorted(root.rglob("*")):
@@ -90,12 +94,47 @@ def main():
     if mode in ("SMOKE","CLASSICAL","RESUME"):
         task("classical",lambda:call("classical_runner.py",["--data",data,"--out",str(root/"classical"),"--smoke"]))
     if mode in ("SMOKE","NEURAL","RESUME"):
-        def neural():
-            dest=root/"textcnn"
-            args=["--data",data,"--out",str(dest),"--smoke"]
-            if not (dest/"checkpoint.pt").exists(): call("neural_runner.py",args+["--stop-after","2"])
-            call("neural_runner.py",args+["--resume"])
-        task("textcnn",neural)
+        from neural_runner import EXPERIMENTS
+        import os
+        import gzip
+        import urllib.request
+        def embedding(kind):
+            var="SPEECHSENSE_"+kind.upper()+"_PATH"
+            if os.environ.get(var):
+                p=Path(os.environ[var])
+                if not p.is_file(): raise FileNotFoundError(p)
+                return p
+            assets=root.parent/"speechsense_embeddings"
+            assets.mkdir(exist_ok=True)
+            name="navec_hudlit_v1_12B_500K_300d_100q.tar" if kind=="navec" else "cc.ru.300.bin"
+            p=assets/name
+            if p.is_file(): return p
+            if not a.download_embeddings: raise FileNotFoundError("Set "+var+" or enable --download-embeddings")
+            if kind=="fasttext" and shutil.disk_usage(assets).free<15*1024**3:
+                raise RuntimeError("Insufficient disk space for original FastText binary")
+            url=("https://storage.yandexcloud.net/natasha-navec/packs/"+name if kind=="navec" else "https://dl.fbaipublicfiles.com/fasttext/vectors-crawl/cc.ru.300.bin.gz")
+            download=assets/(name+".download")
+            urllib.request.urlretrieve(url,download)
+            if kind=="fasttext":
+                tmp=p.with_suffix(".tmp")
+                with gzip.open(download,"rb") as inp, tmp.open("wb") as out:
+                    shutil.copyfileobj(inp,out)
+                tmp.replace(p)
+                download.unlink()
+            else: download.replace(p)
+            return p
+        def neural(name):
+            dest=root/name
+            args=["--data",data,"--out",str(dest),"--smoke","--experiment",name]
+            kind=EXPERIMENTS[name][1]
+            if kind in ("navec","fasttext"): args.extend(["--embedding",str(embedding(kind))])
+            if not (dest/"best.pt").exists():
+                if not (dest/"checkpoint.pt").exists(): call("neural_runner.py",args+["--stop-after","2"])
+                call("neural_runner.py",args+["--resume"])
+            call("neural_runner.py",args+["--verify-only"])
+            load_predictions([dest/"validation_predictions.csv"],expected)
+        for name in EXPERIMENTS:
+            task(name,lambda name=name:neural(name))
     if mode in ("CLASSICAL","NEURAL"):
         if any(s["status"]!="PASS" for s in statuses.values()): raise SystemExit(1)
         return
