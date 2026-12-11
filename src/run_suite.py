@@ -17,7 +17,8 @@ MODELS = {
     "xlmr": "FacebookAI/xlm-roberta-base",
     "large": "sberbank-ai/ruRoberta-large",
 }
-TECHNIQUES = ["weighted","differential","smoothing","clipping","custom_head","mean_pool","mixup","fgm","curriculum","multitask","active","back_translation","contextual"]
+TECHNIQUES = ["weighted","differential","smoothing","clipping","custom_head","mean_pool","mixup","fgm","curriculum","multitask","multitask_length","active","back_translation","contextual"]
+BASELINE = {"tiny":(64,3e-5,3),"rubert":(16,2e-5,3),"sentiment":(16,2e-5,3),"xlmr":(16,2e-5,3),"large":(8,1e-5,2)}
 
 
 def main():
@@ -30,6 +31,7 @@ def main():
     mode = "SMOKE" if a.smoke else a.mode
     root = Path(a.out).resolve()
     root.mkdir(parents=True,exist_ok=True)
+    (root/"suite_complete.json").unlink(missing_ok=True)
     src = Path(__file__).resolve().parent
     data = str(Path(a.data).resolve())
     parts = splits(data)
@@ -78,9 +80,11 @@ def main():
             if not revisions[model]: raise ValueError("Missing model commit SHA")
             revfile.write_text(json.dumps(revisions,indent=2))
         return revisions[model]
-    def run(model,tech="baseline",seed=42,extra=()):
-        dest=root/f"{model}_{tech}_{seed}"
-        args=["--data",data,"--out",str(dest),"--model",model,"--technique",tech,"--seed",str(seed),"--revision",revision(model),"--smoke",*extra]
+    def run(model,tech="baseline",seed=42,extra=(),variant=""):
+        dest=root/f"{model}_{tech}_{seed}{variant}"
+        _,lr,epochs=BASELINE[model] if tech=="baseline" else (16,2e-5,2)
+        batch=2 if model=="large" else (4 if model in ("rubert","sentiment","xlmr") else 8)
+        args=["--data",data,"--out",str(dest),"--model",model,"--technique",tech,"--seed",str(seed),"--revision",revision(model),"--smoke","--batch",str(batch),"--learning-rate",str(lr),"--epochs",str(epochs),*extra]
         if not (dest/"complete.json").exists():
             if tech!="active" and not (dest/"paused.json").exists():
                 call("transformer_runner.py",args+["--pause-after","2"])
@@ -97,7 +101,7 @@ def main():
         probs=np.tensordot(weights,stack,axes=1)
         t=tune(probs,ref.label) if thresholds else (0.,0.,0.)
         report=save_result(root/name,"validation",ref,probs,t,paths,weights)
-        if name=="seed_ensemble":
+        if name.startswith("seed_ensemble"):
             values=[score(d) for d in members]
             report.update(individual_macro_f1=values,mean_macro_f1=float(np.mean(values)),std_macro_f1=float(np.std(values,ddof=1)))
             (root/name/"validation_metrics.json").write_text(json.dumps(report,indent=2))
@@ -116,19 +120,36 @@ def main():
         else:
             statuses["top3"]={"status":"BLOCKED","error":"Fewer than three successful baselines"}
         task("thresholds",lambda:ensemble("thresholds",[baselines[best]],thresholds=True))
-        seeds=[baselines[best]]
-        for seed in (43,44):
+        # Both requested protocols; identical seed 42 configuration is shared.
+        seeds={42:baselines[best]}
+        for seed in (43,44,1337,2024):
             value=task(f"seed_{seed}",lambda seed=seed:run(best,seed=seed))
-            if value is not None: seeds.append(value)
-        if len(seeds)==3: task("seed_ensemble",lambda:ensemble("seed_ensemble",seeds))
-        else: statuses["seed_ensemble"]={"status":"BLOCKED","error":"Missing seed member"}
+            if value is not None: seeds[seed]=value
+        for name,group in (("seed_ensemble",(42,43,44)),("seed_ensemble_historical",(42,1337,2024))):
+            if all(seed in seeds for seed in group):
+                task(name,lambda name=name,group=group:ensemble(name,[seeds[seed] for seed in group]))
+            else: statuses[name]={"status":"BLOCKED","error":"Missing seed member"}
         def distill():
             teacher,args=baselines[best]
             call("transformer_runner.py",args+["--teacher-only"])
             return run("tiny","distillation",extra=["--teacher-logits",str(teacher/"teacher_logits.csv")])
         task("distillation",distill)
+        advanced={}
         for tech in TECHNIQUES:
-            task(tech,lambda tech=tech:run(best,tech))
+            value=task(tech,lambda tech=tech:run(best,tech))
+            if value is not None: advanced[tech]=value
+        if all(t in advanced for t in ("back_translation","contextual")):
+            extra=["--augmentation-files",*(str(advanced[t][0]/"augmentation_effective.csv") for t in ("back_translation","contextual"))]
+            augmented={}
+            for m in ranked[:3]:
+                value=task("augmented_weighted_"+m,lambda m=m:run(m,"augmented_weighted",extra=extra))
+                if value is not None: augmented[m]=value
+            if len(augmented)==3:
+                members=[augmented[m] for m in ranked[:3]]
+                task("top3_augmented",lambda:ensemble("top3_augmented",members))
+                task("top3_augmented_weighted",lambda:ensemble("top3_augmented_weighted",members,weighted=True))
+            else: statuses["top3_augmented"]={"status":"BLOCKED","error":"Missing augmented member"}
+        else: statuses["top3_augmented"]={"status":"BLOCKED","error":"Both augmentation experiments required"}
     if mode!="TRANSFORMERS_BASELINE" and len(baselines)!=len(MODELS):
         statuses["advanced"]={"status":"BLOCKED","error":"All five baselines must pass before selection"}
     (root/"suite_status.json").write_text(json.dumps(statuses,indent=2))
