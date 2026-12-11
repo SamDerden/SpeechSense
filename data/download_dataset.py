@@ -13,13 +13,13 @@ def verify(path):
     if path.stat().st_size != EXPECTED_SIZE:
         raise ValueError(f"Unexpected archive size: {path.stat().st_size}")
     with gzip.open(path, "rb") as f:
-        while f.read(1024 * 1024):
-            pass
+        payload_digest = hashlib.file_digest(f, "sha256").hexdigest()
+    print("CSV SHA256:", payload_digest, flush=True)
     with path.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
+    print("Archive SHA256:", digest, flush=True)
     if digest != EXPECTED_SHA:
-        raise ValueError("Dataset SHA-256 mismatch")
-    print("SHA256:", digest)
+        raise ValueError(f"Dataset SHA-256 mismatch: expected {EXPECTED_SHA}, got {digest}")
 
 def main():
     TARGET.parent.mkdir(parents=True, exist_ok=True)
@@ -36,6 +36,7 @@ def main():
         os.replace(tmp, TARGET)
         print("Downloaded:", TARGET)
     except Exception as exc:
+        tmp.unlink(missing_ok=True)
         raise RuntimeError(f"Dataset download failed: {exc}") from exc
 
 if __name__ == "__main__":
