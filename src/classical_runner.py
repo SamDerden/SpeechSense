@@ -33,10 +33,29 @@ def sample(frame, size):
     return train_test_split(frame, train_size=size, random_state=42, stratify=frame.sentiment)[0]
 
 
-def run(train, val, out):
+def optuna_model(train, smoke=False):
+    """Historical TPE search. Explicit OvR preserves multiclass liblinear on sklearn 1.8."""
+    import optuna
+    from sklearn.multiclass import OneVsRestClassifier
+    from sklearn.model_selection import StratifiedKFold, cross_val_score
+    subset = train if len(train) <= 30000 else train_test_split(train, train_size=30000, stratify=train.sentiment, random_state=42)[0]
+    def build(params):
+        return Pipeline([('vector', TfidfVectorizer(token_pattern=r'\S+', ngram_range=(1,params['ngram_max']), min_df=params['min_df'], sublinear_tf=params['sublinear_tf'], max_features=100000)), ('model', OneVsRestClassifier(LogisticRegression(C=params['C'], penalty=params['penalty'], solver='liblinear', class_weight=params['class_weight'], max_iter=1000, random_state=42)))])
+    def objective(trial):
+        params = dict(C=trial.suggest_float('C',1e-2,1e1,log=True), penalty=trial.suggest_categorical('penalty',['l1','l2']), sublinear_tf=trial.suggest_categorical('sublinear_tf',[True,False]), ngram_max=trial.suggest_int('ngram_max',1,2), min_df=trial.suggest_int('min_df',3,10), class_weight=trial.suggest_categorical('class_weight',[None,'balanced']))
+        return cross_val_score(build(params), subset.text, subset.sentiment, cv=StratifiedKFold(n_splits=3,shuffle=True,random_state=42), scoring='f1_macro', n_jobs=1, error_score='raise').mean()
+    study = optuna.create_study(direction='maximize',sampler=optuna.samplers.TPESampler(seed=42))
+    study.optimize(objective,n_trials=2 if smoke else 15)
+    return build(study.best_params), {'best_params':study.best_params,'cv_macro_f1':study.best_value,'trials':len(study.trials)}
+
+
+def run(train, val, out, smoke=False):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    for name, model in models().items():
+    candidates = models()
+    optimized, search = optuna_model(train, smoke)
+    candidates['optuna'] = optimized
+    for name, model in candidates.items():
         dest = out / name
         dest.mkdir(exist_ok=True)
         start = time.perf_counter()
@@ -46,6 +65,8 @@ def run(train, val, out):
         prob = model.predict_proba(val.text)[:, [list(model.classes_).index(k) for k in (0, 1, 2)]]
         latency = time.perf_counter() - start
         metrics = evaluate(val.sentiment.to_numpy(), prob)
+        if name == 'optuna':
+            metrics.update(search)
         metrics.update(train_seconds=elapsed, inference_seconds=latency, train_rows=len(train), validation_rows=len(val))
         pred = pd.DataFrame({'row_id':val.row_id.to_numpy(), 'label':val.sentiment.to_numpy(), 'prediction':prob.argmax(1), 'p0':prob[:,0], 'p1':prob[:,1], 'p2':prob[:,2]})
         pred.to_csv(dest/'validation_predictions.csv', index=False)
@@ -67,7 +88,7 @@ def main():
     train, val, _ = splits(a.data)
     if a.smoke:
         train, val = sample(train, 300), sample(val, 90)
-    run(train, val, a.out)
+    run(train, val, a.out, smoke=a.smoke)
 
 
 if __name__ == '__main__':
