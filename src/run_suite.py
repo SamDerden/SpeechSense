@@ -106,7 +106,7 @@ def main():
     for m in MODELS:
         value=task("baseline_"+m,lambda m=m:run(m))
         if value is not None: baselines[m]=value
-    if mode!="TRANSFORMERS_BASELINE" and baselines:
+    if mode!="TRANSFORMERS_BASELINE" and len(baselines)==len(MODELS):
         ranked=sorted(baselines,key=lambda m:score(baselines[m]),reverse=True)
         best=ranked[0]
         if len(ranked)>=3:
@@ -129,8 +129,8 @@ def main():
         task("distillation",distill)
         for tech in TECHNIQUES:
             task(tech,lambda tech=tech:run(best,tech))
-    if mode!="TRANSFORMERS_BASELINE" and not baselines:
-        statuses["advanced"]={"status":"BLOCKED","error":"No trained baselines"}
+    if mode!="TRANSFORMERS_BASELINE" and len(baselines)!=len(MODELS):
+        statuses["advanced"]={"status":"BLOCKED","error":"All five baselines must pass before selection"}
     (root/"suite_status.json").write_text(json.dumps(statuses,indent=2))
     if not statuses or any(s["status"]!="PASS" for s in statuses.values()):
         raise SystemExit(1)
