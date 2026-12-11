@@ -1,53 +1,141 @@
-import argparse, json, subprocess, sys
+"""GATE A: bounded smoke only. Full training is not authorized by this launcher."""
+import argparse
+import json
 from pathlib import Path
-import pandas as pd
-from sklearn.metrics import f1_score
-from transformer_ensemble import load_predictions, tune, predict
-from evaluation import evaluate
+import subprocess
+import sys
+import traceback
+import numpy as np
+from classical_runner import sample
+from dataset import splits, verify_splits, EXPECTED_SHA
+from transformer_ensemble import load_predictions, tune, tune_weights, save_result
+
+MODELS = {
+    "tiny": "cointegrated/rubert-tiny2",
+    "rubert": "DeepPavlov/rubert-base-cased",
+    "sentiment": "blanchefort/rubert-base-cased-sentiment-rusentiment",
+    "xlmr": "FacebookAI/xlm-roberta-base",
+    "large": "sberbank-ai/ruRoberta-large",
+}
+TECHNIQUES = ["weighted","differential","smoothing","clipping","custom_head","mean_pool","mixup","fgm","curriculum","multitask","active","back_translation","contextual"]
+
 
 def main():
-    p=argparse.ArgumentParser()
+    p = argparse.ArgumentParser()
     p.add_argument("--data",required=True)
     p.add_argument("--out",required=True)
-    p.add_argument("--smoke",action="store_true")
-    a=p.parse_args()
-    root=Path(a.out).resolve()
+    p.add_argument("--mode",choices=["PREFLIGHT","SMOKE","CLASSICAL","NEURAL","TRANSFORMERS_BASELINE","TRANSFORMERS_ADVANCED","RESUME"],default="PREFLIGHT")
+    p.add_argument("--smoke",action="store_true",help="Compatibility alias for SMOKE")
+    a = p.parse_args()
+    mode = "SMOKE" if a.smoke else a.mode
+    root = Path(a.out).resolve()
     root.mkdir(parents=True,exist_ok=True)
-    runner=Path(__file__).with_name("transformer_runner.py")
+    src = Path(__file__).resolve().parent
+    data = str(Path(a.data).resolve())
+    parts = splits(data)
+    manifest = {"source_sha256":EXPECTED_SHA,"splits":verify_splits(parts),"mode":mode}
+    train,val = sample(parts[0],300),sample(parts[1],90)
+    expected = val[["row_id","sentiment"]].rename(columns={"sentiment":"label"})
+    manifest["smoke_train_ids"] = train.row_id.tolist()
+    manifest["smoke_validation_ids"] = val.row_id.tolist()
+    (root/"manifest.json").write_text(json.dumps(manifest,indent=2))
+    if mode=="PREFLIGHT":
+        print(json.dumps(manifest["splits"],indent=2))
+        return
+    statuses = {}
+    def task(name,fn):
+        try:
+            value = fn()
+            statuses[name] = {"status":"PASS"}
+            return value
+        except Exception as exc:
+            statuses[name] = {"status":"FAILED","error":str(exc)}
+            traceback.print_exc()
+            return None
+        finally:
+            (root/"suite_status.json").write_text(json.dumps(statuses,indent=2))
+    def call(script, args):
+        subprocess.run([sys.executable,str(src/script),*args],check=True)
+    if mode in ("SMOKE","CLASSICAL","RESUME"):
+        task("classical",lambda:call("classical_runner.py",["--data",data,"--out",str(root/"classical"),"--smoke"]))
+    if mode in ("SMOKE","NEURAL","RESUME"):
+        def neural():
+            dest=root/"textcnn"
+            args=["--data",data,"--out",str(dest),"--smoke"]
+            if not (dest/"checkpoint.pt").exists(): call("neural_runner.py",args+["--stop-after","2"])
+            call("neural_runner.py",args+["--resume"])
+        task("textcnn",neural)
+    if mode in ("CLASSICAL","NEURAL"):
+        if any(s["status"]!="PASS" for s in statuses.values()): raise SystemExit(1)
+        return
+    from huggingface_hub import HfApi
+    api=HfApi()
+    revfile=root/"model_revisions.json"
+    revisions=json.loads(revfile.read_text()) if revfile.exists() else {}
+    def revision(model):
+        if model not in revisions:
+            revisions[model]=api.model_info(MODELS[model]).sha
+            if not revisions[model]: raise ValueError("Missing model commit SHA")
+            revfile.write_text(json.dumps(revisions,indent=2))
+        return revisions[model]
     def run(model,tech="baseline",seed=42,extra=()):
         dest=root/f"{model}_{tech}_{seed}"
-        cmd=[sys.executable,str(runner),"--data",a.data,"--out",str(dest),"--model",model,"--technique",tech,"--seed",str(seed),*(["--smoke"] if a.smoke else []),*extra]
-        subprocess.run(cmd,check=True)
-        return dest
+        args=["--data",data,"--out",str(dest),"--model",model,"--technique",tech,"--seed",str(seed),"--revision",revision(model),"--smoke",*extra]
+        if not (dest/"complete.json").exists():
+            if tech!="active" and not (dest/"paused.json").exists():
+                call("transformer_runner.py",args+["--pause-after","2"])
+            call("transformer_runner.py",args)
+        call("transformer_runner.py",args+["--verify-only"])
+        load_predictions([dest/"validation_predictions.csv"],expected)
+        return dest,args
     def score(d):
-        return json.loads((d/"validation_metrics.json").read_text())["macro_f1"]
-    def ensemble(name,dirs,threshold=False):
-        ref,stack=load_predictions([d/"validation_predictions.csv" for d in dirs])
-        probs=stack.mean(0)
-        t=list(tune(probs,ref.label)) if threshold else [0.,0.,0.]
-        pred=predict(probs,t)
-        out=root/name
-        out.mkdir(exist_ok=True)
-        report=evaluate(ref.label.to_numpy(),probs)
-        report["decision_macro_f1"]=f1_score(ref.label,pred,labels=[0,1,2],average="macro",zero_division=0)
-        report["members"]=[str(d) for d in dirs]
-        report["thresholds"]=t
-        (out/"validation_metrics.json").write_text(json.dumps(report,indent=2))
-        ref=ref[["row_id","label"]].copy()
-        ref[["p0","p1","p2"]]=probs
-        ref["prediction"]=pred
-        ref.to_csv(out/"validation_predictions.csv",index=False)
-    models=["tiny","rubert","sentiment"] if a.smoke else ["tiny","rubert","sentiment","xlmr","large"]
-    baselines={m:run(m) for m in models}
-    ranked=sorted(models,key=lambda m:score(baselines[m]),reverse=True)
-    best=ranked[0]
-    teacher=run(best,extra=["--export-teacher"])
-    run("tiny","distillation",extra=["--teacher-logits",str(teacher/"teacher_logits.csv")])
-    ensemble("top3",[baselines[m] for m in ranked[:3]])
-    ensemble("thresholds",[baselines[best]],True)
-    ensemble("seed_ensemble",[baselines[best],run(best,seed=43),run(best,seed=44)])
-    for tech in ["weighted","differential","smoothing","clipping","custom_head","mean_pool","mixup","fgm","curriculum","multitask","active","back_translation","contextual"]:
-        run(best,tech)
-    (root/"suite_complete.json").write_text(json.dumps({"best":best,"ranked":ranked,"smoke":a.smoke},indent=2))
+        return json.loads((d[0]/"validation_metrics.json").read_text())["macro_f1"]
+    def ensemble(name, members, thresholds=False, weighted=False):
+        paths=[str(d[0]/"validation_predictions.csv") for d in members]
+        ref,stack=load_predictions(paths,expected)
+        weights=tune_weights(stack,ref.label) if weighted else [1/len(stack)]*len(stack)
+        probs=np.tensordot(weights,stack,axes=1)
+        t=tune(probs,ref.label) if thresholds else (0.,0.,0.)
+        report=save_result(root/name,"validation",ref,probs,t,paths,weights)
+        if name=="seed_ensemble":
+            values=[score(d) for d in members]
+            report.update(individual_macro_f1=values,mean_macro_f1=float(np.mean(values)),std_macro_f1=float(np.std(values,ddof=1)))
+            (root/name/"validation_metrics.json").write_text(json.dumps(report,indent=2))
+        return report
+    baselines={}
+    for m in MODELS:
+        value=task("baseline_"+m,lambda m=m:run(m))
+        if value is not None: baselines[m]=value
+    if mode!="TRANSFORMERS_BASELINE" and baselines:
+        ranked=sorted(baselines,key=lambda m:score(baselines[m]),reverse=True)
+        best=ranked[0]
+        if len(ranked)>=3:
+            members=[baselines[m] for m in ranked[:3]]
+            task("top3",lambda:ensemble("top3",members))
+            task("top3_weighted",lambda:ensemble("top3_weighted",members,weighted=True))
+        else:
+            statuses["top3"]={"status":"BLOCKED","error":"Fewer than three successful baselines"}
+        task("thresholds",lambda:ensemble("thresholds",[baselines[best]],thresholds=True))
+        seeds=[baselines[best]]
+        for seed in (43,44):
+            value=task(f"seed_{seed}",lambda seed=seed:run(best,seed=seed))
+            if value is not None: seeds.append(value)
+        if len(seeds)==3: task("seed_ensemble",lambda:ensemble("seed_ensemble",seeds))
+        else: statuses["seed_ensemble"]={"status":"BLOCKED","error":"Missing seed member"}
+        def distill():
+            teacher,args=baselines[best]
+            call("transformer_runner.py",args+["--teacher-only"])
+            return run("tiny","distillation",extra=["--teacher-logits",str(teacher/"teacher_logits.csv")])
+        task("distillation",distill)
+        for tech in TECHNIQUES:
+            task(tech,lambda tech=tech:run(best,tech))
+    if mode!="TRANSFORMERS_BASELINE" and not baselines:
+        statuses["advanced"]={"status":"BLOCKED","error":"No trained baselines"}
+    (root/"suite_status.json").write_text(json.dumps(statuses,indent=2))
+    if not statuses or any(s["status"]!="PASS" for s in statuses.values()):
+        raise SystemExit(1)
+    (root/"suite_complete.json").write_text(json.dumps({"mode":mode,"status":"PASS","note":"Transformer smoke does not authorize full training"},indent=2))
+
+
 if __name__=="__main__":
     main()
