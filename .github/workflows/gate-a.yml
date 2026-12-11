@@ -1,0 +1,124 @@
+name: Gate A component and bounded smoke checks
+on:
+  pull_request:
+  workflow_dispatch:
+concurrency:
+  group: gate-a-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  cpu-checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -r requirements-kaggle.txt
+      - run: python -m pip check
+      - run: python -m compileall -q src tests
+      - run: python -m pytest -q tests/test_core.py tests/test_hf_heads.py
+
+  real-baseline-smoke:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    needs: cpu-checks
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {model: tiny, hub: cointegrated/rubert-tiny2, batch: 8}
+          - {model: rubert, hub: DeepPavlov/rubert-base-cased, batch: 4}
+          - {model: sentiment, hub: blanchefort/rubert-base-cased-sentiment-rusentiment, batch: 4}
+          - {model: xlmr, hub: FacebookAI/xlm-roberta-base, batch: 4}
+          - {model: large, hub: sberbank-ai/ruRoberta-large, batch: 2}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      MODEL_KEY: ${{ matrix.model }}
+      MODEL_ID: ${{ matrix.hub }}
+      MODEL_BATCH: ${{ matrix.batch }}
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      TOKENIZERS_PARALLELISM: 'false'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -r requirements-kaggle.txt
+      - name: Download original dataset without publishing it
+        run: python data/download_dataset.py
+      - name: Bounded real pretrained model smoke and resume
+        id: baseline
+        shell: bash
+        run: |
+          set -euo pipefail
+          REVISION="$(python -c 'import os; from huggingface_hub import HfApi; print(HfApi().model_info(os.environ["MODEL_ID"]).sha)')"
+          echo "Model revision: $REVISION"
+          args=(--data data/merged_sentiment_dataset.csv.gz --out "$RUNNER_TEMP/speechsense_tiny" --model "$MODEL_KEY" --batch "$MODEL_BATCH" --technique baseline --revision "$REVISION" --smoke)
+          python src/transformer_runner.py "${args[@]}" --pause-after 2
+          python src/transformer_runner.py "${args[@]}"
+          python src/transformer_runner.py "${args[@]}" --verify-only
+          python -c 'import json,os,pathlib; p=pathlib.Path(os.environ["RUNNER_TEMP"])/"speechsense_tiny"; m=json.loads((p/"validation_metrics.json").read_text()); print("validation macro_f1",m["macro_f1"]); print("reload", (p/"reload_verified.json").read_text())'
+      - name: OOD notebook on the common dataset
+        if: matrix.model == 'tiny'
+        env:
+          SPEECHSENSE_OOD_OUT: ${{ runner.temp }}/speechsense_ood
+        run: |
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          n=json.loads(Path("notebooks/07_OOD_detection.ipynb").read_text())
+          scope={"__name__":"__main__"}
+          for i,c in enumerate(n["cells"]):
+              if c["cell_type"]=="code":
+                  exec(compile("".join(c["source"]),f"OOD cell {i}","exec"),scope)
+          PY
+      - name: Real-data technique probes on tiny
+        if: ${{ !cancelled() && matrix.model == 'tiny' && steps.baseline.outcome == 'success' }}
+        shell: bash
+        run: |
+          set -uo pipefail
+          REVISION="$(python -c 'from huggingface_hub import HfApi; print(HfApi().model_info("cointegrated/rubert-tiny2").sha)')" || exit 1
+          common=(--data data/merged_sentiment_dataset.csv.gz --model tiny --revision "$REVISION" --smoke)
+          failed=()
+          for tech in custom_head mean_pool multitask mixup fgm curriculum active weighted differential smoothing clipping back_translation contextual; do
+            dest="$RUNNER_TEMP/probe_$tech"
+            args=("${common[@]}" --out "$dest" --technique "$tech")
+            ok=1
+            if [ "$tech" != active ]; then
+              python src/transformer_runner.py "${args[@]}" --pause-after 2 || ok=0
+            fi
+            if [ "$ok" = 1 ]; then
+              python src/transformer_runner.py "${args[@]}" && python src/transformer_runner.py "${args[@]}" --verify-only || ok=0
+            fi
+            if [ "$ok" = 1 ]; then
+              echo "REAL_DATA_PROBE PASS $tech"
+            else
+              failed+=("$tech")
+              echo "REAL_DATA_PROBE FAILED $tech"
+            fi
+            rm -rf "$dest"
+          done
+          args=("${common[@]}" --out "$RUNNER_TEMP/speechsense_tiny" --technique baseline)
+          if python src/transformer_runner.py "${args[@]}" --teacher-only; then
+            args=("${common[@]}" --out "$RUNNER_TEMP/probe_distillation" --technique distillation --teacher-logits "$RUNNER_TEMP/speechsense_tiny/teacher_logits.csv")
+            if python src/transformer_runner.py "${args[@]}" --pause-after 2 && python src/transformer_runner.py "${args[@]}" && python src/transformer_runner.py "${args[@]}" --verify-only; then
+              echo "REAL_DATA_PROBE PASS distillation (tiny teacher and student; not full selection)"
+            else
+              failed+=("distillation")
+            fi
+          else
+            failed+=("teacher-export")
+          fi
+          printf 'Failed probes: %s\n' "${failed[*]}"
+          [ "${#failed[@]}" -eq 0 ]
+      - name: Remove original dataset
+        if: always()
+        run: rm -f data/merged_sentiment_dataset.csv.gz

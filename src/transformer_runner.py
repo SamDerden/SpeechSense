@@ -3,6 +3,10 @@ import argparse
 import json
 from pathlib import Path
 import re
+import hashlib
+import importlib.metadata
+import os
+import time
 import numpy as np
 import pandas as pd
 import torch
@@ -21,7 +25,9 @@ MODELS = {
     "large": "sberbank-ai/ruRoberta-large",
 }
 
-from dataset import clean, splits
+from dataset import clean, splits, verify_splits, EXPECTED_SHA
+from classical_runner import sample
+from transformer_heads import make_model, load_model
 from evaluation import evaluate
 
 def metrics(p):
@@ -35,6 +41,7 @@ class WeightedTrainer(Trainer):
         self.weights = weights
         self.differential = differential
         self.technique = "baseline"
+        self.model_accepts_loss_kwargs = False
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
         labels = inputs.pop("labels")
         if self.technique == "multitask":
@@ -44,6 +51,8 @@ class WeightedTrainer(Trainer):
             from transformer_advanced import distillation_loss
             teacher = inputs.pop("teacher_logits", None)
             out = model(**inputs)
+            if model.training and teacher is None:
+                raise ValueError("Distillation training requires teacher logits")
             loss = distillation_loss(out.logits,labels,teacher) if teacher is not None else torch.nn.functional.cross_entropy(out.logits,labels)
             return (loss,out) if return_outputs else loss
         if self.technique == "mixup" and model.training:
@@ -51,35 +60,34 @@ class WeightedTrainer(Trainer):
             perm = torch.randperm(len(labels), device=labels.device)
             lam = float(np.random.beta(.2,.2))
             mask = inputs["attention_mask"]
-            out = model(inputs_embeds=lam*emb+(1-lam)*emb[perm], attention_mask=torch.maximum(mask,mask[perm]))
+            mixed = torch.maximum(mask,mask[perm])
+            mix_inputs = {"inputs_embeds":lam*emb+(1-lam)*emb[perm],"attention_mask":mixed}
+            if model.config.model_type in ("roberta","xlm-roberta"):
+                mix_inputs["position_ids"] = mixed.long().cumsum(1)*mixed.long()+model.config.pad_token_id
+            out = model(**mix_inputs)
             loss = lam*torch.nn.functional.cross_entropy(out.logits,labels)+(1-lam)*torch.nn.functional.cross_entropy(out.logits,labels[perm])
             return (loss,out) if return_outputs else loss
         out = model(**inputs)
         loss = torch.nn.functional.cross_entropy(out.logits, labels,
             weight=self.weights.to(out.logits.device) if self.weights is not None else None,
             label_smoothing=self.args.label_smoothing_factor)
+        if self.technique == "fgm" and model.training:
+            embedding = model.get_input_embeddings()
+            weight = embedding.weight
+            grad = torch.autograd.grad(loss, weight, retain_graph=True)[0].detach()
+            norm = grad.float().norm()
+            if not torch.isfinite(norm):
+                raise ValueError("Non-finite adversarial gradient")
+            delta = (grad.float()/norm.clamp_min(1e-12)).to(weight.dtype)
+            adv_inputs = dict(inputs)
+            ids = adv_inputs.pop("input_ids")
+            adv_inputs["inputs_embeds"] = torch.nn.functional.embedding(ids, weight+delta, padding_idx=embedding.padding_idx)
+            if model.config.model_type in ("roberta","xlm-roberta"):
+                mask = ids.ne(model.config.pad_token_id).long()
+                adv_inputs["position_ids"] = mask.cumsum(1)*mask+model.config.pad_token_id
+            adv = model(**adv_inputs)
+            loss = (loss+torch.nn.functional.cross_entropy(adv.logits,labels))*.5
         return (loss, out) if return_outputs else loss
-    def training_step(self, model, inputs, num_items_in_batch=None):
-        if self.technique != "fgm":
-            return super().training_step(model, inputs, num_items_in_batch)
-        model.train()
-        inputs = self._prepare_inputs(inputs)
-        with self.compute_loss_context_manager():
-            loss = self.compute_loss(model, dict(inputs))
-        emb = self.accelerator.unwrap_model(model).get_input_embeddings().weight
-        grad = torch.autograd.grad(loss, emb, retain_graph=True)[0]
-        self.accelerator.backward(loss / self.args.gradient_accumulation_steps)
-        delta = grad / grad.norm().clamp_min(1e-12)
-        with torch.no_grad():
-            emb.add_(delta)
-        try:
-            with self.compute_loss_context_manager():
-                adv = self.compute_loss(model, dict(inputs))
-            self.accelerator.backward(adv / self.args.gradient_accumulation_steps)
-        finally:
-            with torch.no_grad():
-                emb.sub_(delta)
-        return (loss.detach()+adv.detach()) / self.args.gradient_accumulation_steps
     def _get_train_sampler(self, train_dataset=None):
         if self.technique == "curriculum":
             from transformer_advanced import CurriculumSampler
@@ -110,6 +118,10 @@ def main():
     p.add_argument("--technique", choices=["baseline","weighted","differential","smoothing","clipping","custom_head","mean_pool","mixup","fgm","back_translation","contextual","curriculum","distillation","multitask","active"], default="baseline")
     p.add_argument("--teacher-logits")
     p.add_argument("--export-teacher", action="store_true")
+    p.add_argument("--teacher-only", action="store_true")
+    p.add_argument("--verify-only", action="store_true")
+    p.add_argument("--pause-after",type=int)
+    p.add_argument("--revision",required=True)
     p.add_argument("--seed", type=int, default=42)
     p.add_argument("--epochs", type=int, default=3)
     p.add_argument("--batch", type=int, default=8)
@@ -118,32 +130,41 @@ def main():
     args = p.parse_args()
     from transformers import set_seed
     set_seed(args.seed)
+    if args.test:
+        raise ValueError("Final Test evaluation is locked until GATE B")
+    if args.pause_after is not None and (not args.smoke or args.technique == "active"):
+        raise ValueError("Pause probe is restricted to single-stage smoke runs")
     train,val,test = splits(args.data)
+    base_manifest = verify_splits((train,val,test))
     if args.smoke:
-        train,val = train.sample(min(96,len(train)),random_state=42),val.sample(min(48,len(val)),random_state=42)
-        if args.test: raise ValueError("Smoke run cannot evaluate final test")
+        train,val = sample(train,300),sample(val,90)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     config = vars(args).copy()
     config.pop("test")
-    config.pop("export_teacher")
+    for key in ("export_teacher","teacher_only","verify_only","pause_after"):
+        config.pop(key)
+    config["source_sha256"] = EXPECTED_SHA
+    config["base_manifest"] = base_manifest
+    config["train_order_sha256"] = hashlib.sha256(json.dumps(train.row_id.tolist()).encode()).hexdigest()
+    config["validation_order_sha256"] = hashlib.sha256(json.dumps(val.row_id.tolist()).encode()).hexdigest()
+    config["code"] = {p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in Path(__file__).parent.glob("*.py")}
+    config["versions"] = {n:importlib.metadata.version(n) for n in ("torch","transformers","datasets","accelerate","numpy","pandas","scikit-learn")}
+    if args.teacher_logits:
+        with open(args.teacher_logits,"rb") as f: config["teacher_sha256"] = hashlib.file_digest(f,"sha256").hexdigest()
     manifest = out / "config.json"
     if manifest.exists() and json.loads(manifest.read_text()) != config:
         raise ValueError("Use a new output directory for a different configuration")
     manifest.write_text(json.dumps(config,indent=2))
-    tok = AutoTokenizer.from_pretrained(MODELS[args.model])
-    model = AutoModelForSequenceClassification.from_pretrained(MODELS[args.model],num_labels=3,
-        ignore_mismatched_sizes=True, id2label={0:"neutral",1:"positive",2:"negative"},
-        label2id={"neutral":0,"positive":1,"negative":2})
-    if args.technique in ("custom_head","mean_pool"):
-        from transformer_heads import install_head
-        install_head(model, args.technique)
-    if args.technique == "multitask":
-        from transformer_advanced import install_multitask
-        install_multitask(model)
-    # Existing sentiment heads may use a different class order; reset classifier.
-    if args.model == "sentiment" and args.technique not in ("custom_head","mean_pool"):
-        model.classifier.apply(model._init_weights)
+    completed = out/"complete.json"
+    if args.teacher_only or args.verify_only:
+        if not completed.exists() or not (out/"best").is_dir():
+            raise ValueError("Completed experiment required")
+        tok = AutoTokenizer.from_pretrained(out/"best")
+        model = load_model(out/"best")
+    else:
+        tok = AutoTokenizer.from_pretrained(MODELS[args.model],revision=args.revision)
+        model = make_model(MODELS[args.model],args.technique,args.revision)
     def encode(frame):
         ds = Dataset.from_dict({"text":frame.text.tolist(),"labels":frame.sentiment.astype(int).tolist()})
         return ds.map(lambda b:tok(b["text"],truncation=True,max_length=128),batched=True,remove_columns=["text"])
@@ -153,16 +174,24 @@ def main():
         if cache.exists():
             extra = pd.read_csv(cache)
         else:
-            extra = augment(train,args.technique,limit=4 if args.smoke else 3000,seed=args.seed,device=0 if torch.cuda.is_available() else -1)
+            extra = augment(train,args.technique,limit=16 if args.smoke else 3000,seed=args.seed,device=0 if torch.cuda.is_available() else -1)
             extra.to_csv(cache,index=False)
         forbidden = set(val.text.str.casefold()) | set(test.text.str.casefold())
-        extra = extra[~extra.text.str.casefold().isin(forbidden)]
+        forbidden.update(train.text.str.casefold())
+        extra["text"] = extra.text.map(clean)
+        extra = extra[extra.text.str.len()>=10].copy()
+        extra["key"] = extra.text.str.casefold()
+        extra = extra[~extra.key.isin(forbidden)].drop_duplicates("key").copy()
+        if extra.empty: raise ValueError("No valid augmented examples")
+        extra["row_id"] = ["aug:"+hashlib.sha256(t.encode()).hexdigest() for t in extra.text]
+        extra.to_csv(out/"augmentation_effective.csv",index=False)
         train = pd.concat([train,extra],ignore_index=True)
     tr,va = encode(train),encode(val)
     if args.technique == "distillation":
         if not args.teacher_logits: raise ValueError("Provide teacher logits CSV for train")
         teacher = pd.read_csv(args.teacher_logits).set_index("row_id")
-        if teacher.index.has_duplicates: raise ValueError("Duplicate teacher rows")
+        if teacher.index.has_duplicates or set(teacher.index)!=set(train.row_id): raise ValueError("Teacher rows do not match training rows")
+        if not np.array_equal(teacher.loc[train.row_id,"label"].to_numpy(),train.sentiment.to_numpy()): raise ValueError("Teacher labels mismatch")
         logits = teacher.loc[train.row_id, ["l0","l1","l2"]].to_numpy()
         if not np.isfinite(logits).all(): raise ValueError("Invalid teacher logits")
         tr = tr.add_column("teacher_logits",logits.tolist())
@@ -174,18 +203,21 @@ def main():
     ta = TrainingArguments(output_dir=str(out),eval_strategy="epoch",save_strategy="epoch",
         load_best_model_at_end=True,metric_for_best_model="macro_f1",greater_is_better=True,
         save_total_limit=2,num_train_epochs=1 if args.smoke else args.epochs,
+        max_steps=4 if args.smoke else -1,
+        label_names=["labels"],
         per_device_train_batch_size=args.batch,per_device_eval_batch_size=args.batch,
         gradient_accumulation_steps=2,learning_rate=2e-5,weight_decay=.01,
         lr_scheduler_type="cosine",warmup_ratio=.1,fp16=torch.cuda.is_available(),
         label_smoothing_factor=.1 if args.technique=="smoothing" else 0.,
         max_grad_norm=.5 if args.technique=="clipping" else 1.,
-        remove_unused_columns=args.technique!="distillation",seed=args.seed,report_to=[],logging_steps=50)
+        remove_unused_columns=False,seed=args.seed,report_to=[],logging_steps=1 if args.smoke else 50)
     pad = DataCollatorWithPadding(tok)
     def collate(features):
         features = [dict(f) for f in features]
         teacher = [f.pop("teacher_logits", None) for f in features]
         batch = pad(features)
-        if all(x is not None for x in teacher):
+        if any(x is not None for x in teacher):
+            if not all(x is not None for x in teacher): raise ValueError("Incomplete teacher batch")
             batch["teacher_logits"] = torch.tensor(teacher,dtype=torch.float32)
         return batch
     trainer = WeightedTrainer(model=model,args=ta,train_dataset=tr,eval_dataset=va,
@@ -193,32 +225,87 @@ def main():
         weights=weights,differential=args.technique=="differential",
         callbacks=[EarlyStoppingCallback(early_stopping_patience=2)])
     trainer.technique = args.technique
+    if args.teacher_only or args.verify_only:
+        if args.teacher_only:
+            if args.technique != "baseline": raise ValueError("Only baseline teacher export is supported")
+            result = trainer.predict(encode(train))
+            logits = result.predictions
+            pd.DataFrame({"row_id":train.row_id.values,"label":train.sentiment.values,"l0":logits[:,0],"l1":logits[:,1],"l2":logits[:,2]}).to_csv(out/"teacher_logits.csv",index=False)
+        if args.verify_only:
+            result = trainer.predict(va)
+            expected = pd.read_csv(out/"validation_predictions.csv")
+            if expected.row_id.tolist()!=val.row_id.tolist(): raise ValueError("Saved prediction rows differ")
+            actual = torch.softmax(torch.tensor(result.predictions),dim=-1).numpy()
+            np.testing.assert_allclose(actual,expected[["p0","p1","p2"]].to_numpy(),rtol=1e-3,atol=1e-4)
+            (out/"reload_verified.json").write_text(json.dumps({"rows":len(val),"global_step":json.loads(completed.read_text())["global_step"]}))
+        return
+    if completed.exists():
+        raise ValueError("Experiment already complete; use a new directory or verify-only")
+    if args.pause_after is not None:
+        from transformers import TrainerCallback
+        class Pause(TrainerCallback):
+            def on_step_end(self,args,state,control,**kwargs):
+                if state.global_step >= pause_at:
+                    control.should_save = True
+                    control.should_evaluate = True
+                    control.should_training_stop = True
+                return control
+        pause_at = args.pause_after
+        trainer.add_callback(Pause())
     if args.technique == "active":
         from transformer_advanced import uncertainty_indices
-        initial = train.sample(frac=.3,random_state=args.seed)
-        pool = train.drop(initial.index)
+        from sklearn.model_selection import train_test_split
+        initial,pool = train_test_split(train,train_size=.3,random_state=args.seed,stratify=train.sentiment)
+        stage1 = out/"active_round1"
+        stage2 = out/"active_round2"
+        selected_path = out/"active_selection.csv"
+        trainer.args.output_dir = str(stage1)
         trainer.train_dataset = encode(initial)
-        trainer.train(resume_from_checkpoint=get_last_checkpoint(str(out)))
-        scores = trainer.predict(encode(pool)).predictions
-        selected = pool.iloc[uncertainty_indices(scores,max(1,len(pool)//2))]
-        trainer.train_dataset = encode(pd.concat([initial,selected]))
-        trainer.args.output_dir = str(out/"active_round2")
-        trainer.train(resume_from_checkpoint=get_last_checkpoint(trainer.args.output_dir))
+        if (stage1/"best").exists() and selected_path.exists():
+            model = load_model(stage1/"best")
+        else:
+            trainer.train(resume_from_checkpoint=get_last_checkpoint(str(stage1)) if stage1.exists() else None)
+            trainer.save_model(str(stage1/"best"))
+            scores = trainer.predict(encode(pool)).predictions
+            selected = pool.iloc[uncertainty_indices(scores,max(1,len(pool)//2))]
+            selected[["row_id","sentiment"]].to_csv(selected_path,index=False)
+        selected_ids = pd.read_csv(selected_path).row_id.tolist()
+        if len(set(selected_ids))!=len(selected_ids) or not set(selected_ids).issubset(pool.row_id): raise ValueError("Invalid active selection")
+        selected = pool.set_index("row_id",drop=False).loc[selected_ids]
+        initial[["row_id","sentiment"]].to_csv(out/"active_initial.csv",index=False)
+        tr2 = encode(pd.concat([initial,selected]))
+        # New optimizer and scheduler per acquisition round; weights are continued.
+        ta.output_dir = str(stage2)
+        trainer = WeightedTrainer(model=model,args=ta,train_dataset=tr2,eval_dataset=va,data_collator=collate,compute_metrics=metrics,callbacks=[EarlyStoppingCallback(early_stopping_patience=2)])
+        trainer.technique = "active"
+        trainer.train(resume_from_checkpoint=get_last_checkpoint(str(stage2)) if stage2.exists() else None)
     else:
-        trainer.train(resume_from_checkpoint=get_last_checkpoint(str(out)))
+        previous = get_last_checkpoint(str(out))
+        previous_step = json.loads((Path(previous)/"trainer_state.json").read_text())["global_step"] if previous else 0
+        trainer.train(resume_from_checkpoint=previous)
+        if args.pause_after is not None:
+            ckpt = get_last_checkpoint(str(out))
+            if not ckpt or trainer.state.global_step < args.pause_after: raise RuntimeError("Checkpoint interruption failed")
+            (out/"paused.json").write_text(json.dumps({"global_step":trainer.state.global_step,"checkpoint":ckpt}))
+            return
+        if previous_step and (out/"paused.json").exists() and trainer.state.global_step<=previous_step:
+            raise RuntimeError("Training did not advance after restore")
     if args.export_teacher:
         result = trainer.predict(encode(train))
         logits = result.predictions
-        pd.DataFrame({"row_id":train.row_id.values,"l0":logits[:,0],"l1":logits[:,1],"l2":logits[:,2]}).to_csv(out/"teacher_logits.csv",index=False)
+        pd.DataFrame({"row_id":train.row_id.values,"label":train.sentiment.values,"l0":logits[:,0],"l1":logits[:,1],"l2":logits[:,2]}).to_csv(out/"teacher_logits.csv",index=False)
     trainer.save_model(str(out/"best"))
     tok.save_pretrained(out/"best")
     for name,frame,ds in [("validation",val,va)]+([("test",test,encode(test))] if args.test else []):
         result=trainer.predict(ds)
         probs=torch.softmax(torch.tensor(result.predictions),dim=-1).numpy()
         pd.DataFrame({"row_id":frame.row_id.values,"label":frame.sentiment.values,
-            "p0":probs[:,0],"p1":probs[:,1],"p2":probs[:,2]}).to_csv(out/f"{name}_predictions.csv",index=False)
+            "prediction":probs.argmax(1),"p0":probs[:,0],"p1":probs[:,1],"p2":probs[:,2]}).to_csv(out/f"{name}_predictions.csv",index=False)
         (out/f"{name}_metrics.json").write_text(json.dumps({**result.metrics, **evaluate(frame.sentiment.values, probs)},indent=2))
     (out/"history.json").write_text(json.dumps(trainer.state.log_history,indent=2))
+    tmp = out/"complete.tmp"
+    tmp.write_text(json.dumps({"global_step":trainer.state.global_step,"validation_rows":len(val),"config_sha256":hashlib.sha256(manifest.read_bytes()).hexdigest()}))
+    os.replace(tmp,completed)
 
 if __name__ == "__main__":
     main()
