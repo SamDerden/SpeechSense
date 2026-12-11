@@ -44,7 +44,7 @@ class WeightedTrainer(Trainer):
         self.model_accepts_loss_kwargs = False
     def compute_loss(self, model, inputs, return_outputs=False, num_items_in_batch=None):
         labels = inputs.pop("labels")
-        if self.technique == "multitask":
+        if self.technique in ("multitask","multitask_length"):
             out = model(**inputs, labels=labels)
             return (out.loss,out) if return_outputs else out.loss
         if self.technique == "distillation":
@@ -103,8 +103,11 @@ class WeightedTrainer(Trainer):
             for name, p in self.model.named_parameters():
                 if not p.requires_grad:
                     continue
-                lr = self.args.learning_rate * (.2 if id(p) in base else 5)
                 decay = 0.0 if name.endswith("bias") or p.ndim == 1 else self.args.weight_decay
+                layer = re.search(r"\.layer\.(\d+)\.",name)
+                lower = id(p) in base and (layer is None or int(layer.group(1)) < self.model.config.num_hidden_layers/2)
+                factor = 1 if decay==0 else (.1 if lower else (1 if id(p) in base else 5))
+                lr = self.args.learning_rate * factor
                 groups.setdefault((lr, decay), []).append(p)
             self.optimizer = torch.optim.AdamW([{"params": ps, "lr": lr, "weight_decay": d}
                 for (lr,d),ps in groups.items()])
@@ -115,8 +118,11 @@ def main():
     p.add_argument("--data", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--model", choices=MODELS, required=True)
-    p.add_argument("--technique", choices=["baseline","weighted","differential","smoothing","clipping","custom_head","mean_pool","mixup","fgm","back_translation","contextual","curriculum","distillation","multitask","active"], default="baseline")
+    p.add_argument("--technique", choices=["baseline","weighted","differential","smoothing","clipping","custom_head","mean_pool","mixup","fgm","back_translation","contextual","curriculum","distillation","multitask","multitask_length","augmented_weighted","active"], default="baseline")
     p.add_argument("--teacher-logits")
+    p.add_argument("--augmentation-files",nargs=2)
+    p.add_argument("--learning-rate",type=float,default=2e-5)
+    p.add_argument("--accumulation",type=int,default=2)
     p.add_argument("--export-teacher", action="store_true")
     p.add_argument("--teacher-only", action="store_true")
     p.add_argument("--verify-only", action="store_true")
@@ -136,6 +142,7 @@ def main():
         raise ValueError("Pause probe is restricted to single-stage smoke runs")
     train,val,test = splits(args.data)
     base_manifest = verify_splits((train,val,test))
+    forbidden_controls = set(val.text.str.casefold()) | set(test.text.str.casefold())
     if args.smoke:
         train,val = sample(train,300),sample(val,90)
     out = Path(args.out)
@@ -152,6 +159,8 @@ def main():
     config["versions"] = {n:importlib.metadata.version(n) for n in ("torch","transformers","datasets","accelerate","numpy","pandas","scikit-learn")}
     if args.teacher_logits:
         with open(args.teacher_logits,"rb") as f: config["teacher_sha256"] = hashlib.file_digest(f,"sha256").hexdigest()
+    if args.augmentation_files:
+        config["augmentation_sha256"] = [hashlib.sha256(Path(p).read_bytes()).hexdigest() for p in args.augmentation_files]
     manifest = out / "config.json"
     if manifest.exists() and json.loads(manifest.read_text()) != config:
         raise ValueError("Use a new output directory for a different configuration")
@@ -166,17 +175,26 @@ def main():
         tok = AutoTokenizer.from_pretrained(MODELS[args.model],revision=args.revision)
         model = make_model(MODELS[args.model],args.technique,args.revision)
     def encode(frame):
-        ds = Dataset.from_dict({"text":frame.text.tolist(),"labels":frame.sentiment.astype(int).tolist()})
+        fields = {"text":frame.text.tolist(),"labels":frame.sentiment.astype(int).tolist()}
+        if args.technique=="multitask_length": fields["aux_labels"]=[min(len(t)//100,4) for t in fields["text"]]
+        ds = Dataset.from_dict(fields)
         return ds.map(lambda b:tok(b["text"],truncation=True,max_length=128),batched=True,remove_columns=["text"])
-    if args.technique in ("back_translation","contextual"):
+    if args.technique in ("back_translation","contextual","augmented_weighted"):
         from transformer_augmentation import augment
         cache = out / "augmentation.csv"
-        if cache.exists():
+        if args.technique=="augmented_weighted":
+            if not args.augmentation_files: raise ValueError("Both augmentation artifacts required")
+            extra=pd.concat([pd.read_csv(p) for p in args.augmentation_files],ignore_index=True)
+        elif cache.exists():
             extra = pd.read_csv(cache)
         else:
-            extra = augment(train,args.technique,limit=16 if args.smoke else 3000,seed=args.seed,device=0 if torch.cuda.is_available() else -1)
-            extra.to_csv(cache,index=False)
-        forbidden = set(val.text.str.casefold()) | set(test.text.str.casefold())
+            extra = augment(train,args.technique,limit=16 if args.smoke else (5000 if args.technique=="back_translation" else 3000),seed=args.seed,device=0 if torch.cuda.is_available() else -1)
+            tmp=cache.with_suffix(".tmp")
+            extra.to_csv(tmp,index=False)
+            os.replace(tmp,cache)
+        if not {"source_row_id","augmentation","augmentation_revisions","sentiment","text"}.issubset(extra.columns): raise ValueError("Missing augmentation provenance")
+        if not set(extra.source_row_id).issubset(set(train.loc[train.sentiment==0,"row_id"])) or not extra.sentiment.eq(0).all(): raise ValueError("Invalid augmentation provenance")
+        forbidden = forbidden_controls.copy()
         forbidden.update(train.text.str.casefold())
         extra["text"] = extra.text.map(clean)
         extra = extra[extra.text.str.len()>=10].copy()
@@ -186,6 +204,7 @@ def main():
         extra["row_id"] = ["aug:"+hashlib.sha256(t.encode()).hexdigest() for t in extra.text]
         extra.to_csv(out/"augmentation_effective.csv",index=False)
         train = pd.concat([train,extra],ignore_index=True)
+    train[["row_id","sentiment"]].to_csv(out/"effective_train_ids.csv",index=False)
     tr,va = encode(train),encode(val)
     if args.technique == "distillation":
         if not args.teacher_logits: raise ValueError("Provide teacher logits CSV for train")
@@ -196,7 +215,7 @@ def main():
         if not np.isfinite(logits).all(): raise ValueError("Invalid teacher logits")
         tr = tr.add_column("teacher_logits",logits.tolist())
     weights = None
-    if args.technique == "weighted":
+    if args.technique in ("weighted","augmented_weighted"):
         counts = train.sentiment.value_counts().reindex([0,1,2],fill_value=0).values
         if min(counts)==0: raise ValueError("Missing class")
         weights = torch.tensor(len(train)/(3*counts),dtype=torch.float32)
@@ -206,7 +225,7 @@ def main():
         max_steps=4 if args.smoke else -1,
         label_names=["labels"],
         per_device_train_batch_size=args.batch,per_device_eval_batch_size=args.batch,
-        gradient_accumulation_steps=2,learning_rate=2e-5,weight_decay=.01,
+        gradient_accumulation_steps=args.accumulation,learning_rate=args.learning_rate,weight_decay=.01,
         lr_scheduler_type="cosine",warmup_ratio=.1,fp16=torch.cuda.is_available(),
         label_smoothing_factor=.1 if args.technique=="smoothing" else 0.,
         max_grad_norm=.5 if args.technique=="clipping" else 1.,
@@ -215,7 +234,11 @@ def main():
     def collate(features):
         features = [dict(f) for f in features]
         teacher = [f.pop("teacher_logits", None) for f in features]
+        aux = [f.pop("aux_labels", None) for f in features]
         batch = pad(features)
+        if any(x is not None for x in aux):
+            if not all(x is not None for x in aux): raise ValueError("Incomplete auxiliary labels")
+            batch["aux_labels"] = torch.tensor(aux,dtype=torch.long)
         if any(x is not None for x in teacher):
             if not all(x is not None for x in teacher): raise ValueError("Incomplete teacher batch")
             batch["teacher_logits"] = torch.tensor(teacher,dtype=torch.float32)
@@ -255,7 +278,7 @@ def main():
     if args.technique == "active":
         from transformer_advanced import uncertainty_indices
         from sklearn.model_selection import train_test_split
-        initial,pool = train_test_split(train,train_size=.3,random_state=args.seed,stratify=train.sentiment)
+        initial,pool = train_test_split(train,train_size=.5,random_state=args.seed,stratify=train.sentiment)
         stage1 = out/"active_round1"
         stage2 = out/"active_round2"
         selected_path = out/"active_selection.csv"
@@ -267,7 +290,10 @@ def main():
             trainer.train(resume_from_checkpoint=get_last_checkpoint(str(stage1)) if stage1.exists() else None)
             trainer.save_model(str(stage1/"best"))
             scores = trainer.predict(encode(pool)).predictions
-            selected = pool.iloc[uncertainty_indices(scores,max(1,len(pool)//2))]
+            selected = pool.iloc[uncertainty_indices(scores,max(1,int(len(pool)*.3)))]
+            p_scores=torch.as_tensor(scores).float().softmax(-1)
+            entropy=-(p_scores*p_scores.clamp_min(1e-12).log()).sum(-1).numpy()
+            pd.DataFrame({"row_id":pool.row_id.values,"entropy":entropy}).to_csv(out/"active_uncertainty.csv",index=False)
             selected[["row_id","sentiment"]].to_csv(selected_path,index=False)
         selected_ids = pd.read_csv(selected_path).row_id.tolist()
         if len(set(selected_ids))!=len(selected_ids) or not set(selected_ids).issubset(pool.row_id): raise ValueError("Invalid active selection")
@@ -276,6 +302,7 @@ def main():
         tr2 = encode(pd.concat([initial,selected]))
         # New optimizer and scheduler per acquisition round; weights are continued.
         ta.output_dir = str(stage2)
+        ta.learning_rate = 1e-5
         trainer = WeightedTrainer(model=model,args=ta,train_dataset=tr2,eval_dataset=va,data_collator=collate,compute_metrics=metrics,callbacks=[EarlyStoppingCallback(early_stopping_patience=2)])
         trainer.technique = "active"
         trainer.train(resume_from_checkpoint=get_last_checkpoint(str(stage2)) if stage2.exists() else None)
