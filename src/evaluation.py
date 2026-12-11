@@ -9,6 +9,8 @@ def evaluate(y, probabilities, predictions=None):
         raise ValueError('Invalid labels')
     if p.shape != (len(y), 3) or not np.isfinite(p).all() or (p < 0).any() or (p > 1).any() or not np.allclose(p.sum(1), 1, atol=1e-5, rtol=0):
         raise ValueError('Invalid three-class probabilities')
+    # Normalize only after strict validation; eliminate float32 rounding warnings in sklearn.
+    p = p / p.sum(axis=1, keepdims=True)
     pred = p.argmax(1) if predictions is None else np.asarray(predictions)
     if pred.shape != y.shape or not np.isin(pred, [0, 1, 2]).all():
         raise ValueError('Invalid predictions')
