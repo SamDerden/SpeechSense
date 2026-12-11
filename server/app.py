@@ -8,6 +8,8 @@ from uuid import uuid4
 import asyncio
 import hashlib
 import logging
+import json
+import time
 import math
 import os
 import pickle
@@ -15,7 +17,8 @@ import re
 
 from fastapi import FastAPI, File, UploadFile, Request
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
+from prometheus_client import CollectorRegistry, Counter, Gauge, Histogram, ProcessCollector, generate_latest, CONTENT_TYPE_LATEST
 from pydantic import BaseModel
 from starlette.concurrency import run_in_threadpool
 
@@ -68,7 +71,7 @@ def policy(probabilities, thresholds):
     return idx, p
 
 
-def classify(runtime, text, rid):
+def classify(runtime, text, rid, stages=None):
     if not text.strip() or len(text)>MAX_TEXT:
         return response('invalid_input',rid,422)
     cleaned=clean_text(text)
@@ -77,9 +80,20 @@ def classify(runtime, text, rid):
     if runtime is None:
         return response('service_unavailable',rid,503)
     try:
-        if runtime.ood(cleaned):
+        started = time.perf_counter()
+        try:
+            rejected = runtime.ood(cleaned)
+        finally:
+            if stages is not None:
+                stages.labels("ood").observe(time.perf_counter()-started)
+        if rejected:
             return response('ood',rid,text=text,model_version=runtime.model_version)
-        idx,p=policy(runtime.sentiment(cleaned),runtime.thresholds)
+        started = time.perf_counter()
+        try:
+            idx,p=policy(runtime.sentiment(cleaned),runtime.thresholds)
+        finally:
+            if stages is not None:
+                stages.labels("sentiment").observe(time.perf_counter()-started)
         return response('ok',rid,text=text,sentiment_id=idx,sentiment=LABELS[idx],confidence=p[idx],probabilities=dict(zip(LABELS,p)),model_version=runtime.model_version)
     except Exception:
         logger.warning('Inference failed; request_id=%s',rid)
@@ -145,6 +159,25 @@ def audio_signature(header):
 
 
 def create_app(runtime=None):
+    registry = CollectorRegistry()
+    ProcessCollector(registry=registry)
+    requests = Counter("speechsense_requests", "HTTP requests", ["route", "code"], registry=registry)
+    outcomes = Counter("speechsense_predictions", "Prediction outcomes", ["status", "sentiment"], registry=registry)
+    latency = Histogram("speechsense_request_seconds", "Request latency", ["route"], registry=registry)
+    stages = Histogram("speechsense_stage_seconds", "Inference stage latency", ["stage"], registry=registry)
+    confidence = Histogram("speechsense_confidence", "Chosen-class probability", buckets=(.1,.2,.3,.4,.5,.6,.7,.8,.9,1), registry=registry)
+    length = Histogram("speechsense_text_length", "Input text length in characters", buckets=(10,50,100,200,500,1000,5000,10000), registry=registry)
+    active = Gauge("speechsense_active_requests", "In-flight prediction requests", registry=registry)
+    readiness = Gauge("speechsense_model_ready", "Model readiness", ["kind"], registry=registry)
+    def recorded(result):
+        body = json.loads(result.body)
+        outcomes.labels(body["status"], body["sentiment"] or "none").inc()
+        if body["status"] == "ok":
+            confidence.observe(body["confidence"])
+        if body["text"] is not None:
+            length.observe(len(body["text"]))
+        logger.info(json.dumps({"service":"speechsense","request_id":body["request_id"],"status":body["status"],"model_version":body["model_version"]}))
+        return result
     @asynccontextmanager
     async def lifespan(app):
         app.state.lock=asyncio.Lock()
@@ -153,11 +186,33 @@ def create_app(runtime=None):
         except Exception:
             logger.warning('Model initialization failed; service not ready')
             app.state.runtime=None
+        r = app.state.runtime
+        readiness.labels("text").set(int(r is not None))
+        readiness.labels("audio").set(int(r is not None and r.asr is not None))
         yield
     app=FastAPI(title='SpeechSense',version='1.0',lifespan=lifespan)
+    @app.middleware("http")
+    async def monitor(request: Request, call_next):
+        route = request.url.path
+        if route not in {"/v1/predict/text", "/v1/predict/audio", "/predict"}:
+            return await call_next(request)
+        started = time.perf_counter()
+        active.inc()
+        code = 500
+        try:
+            result = await call_next(request)
+            code = result.status_code
+            return result
+        finally:
+            requests.labels(route, str(code)).inc()
+            latency.labels(route).observe(time.perf_counter()-started)
+            active.dec()
+    @app.get("/metrics", include_in_schema=False)
+    def metrics():
+        return Response(generate_latest(registry), media_type=CONTENT_TYPE_LATEST)
     @app.exception_handler(RequestValidationError)
     async def validation_error(request: Request, exc: RequestValidationError):
-        return response('invalid_input',uuid4().hex,422)
+        return recorded(response('invalid_input',uuid4().hex,422))
     @app.get('/health')
     def health():
         return {'status':'ok'}
@@ -169,7 +224,7 @@ def create_app(runtime=None):
     async def predict_text(data:TextInput):
         rid=uuid4().hex
         async with app.state.lock:
-            return await run_in_threadpool(classify,app.state.runtime,data.text,rid)
+            return recorded(await run_in_threadpool(classify,app.state.runtime,data.text,rid,stages))
     @app.post('/predict',response_model=Result)
     @app.post('/v1/predict/audio',response_model=Result)
     async def predict_audio(file:UploadFile=File(...)):
@@ -177,21 +232,24 @@ def create_app(runtime=None):
         try:
             data=await file.read(MAX_AUDIO+1)
             if not data or len(data)>MAX_AUDIO or not audio_signature(data[:16]):
-                return response('invalid_input',rid,413 if len(data)>MAX_AUDIO else 422)
+                return recorded(response('invalid_input',rid,413 if len(data)>MAX_AUDIO else 422))
             r=app.state.runtime
             if r is None or r.asr is None:
-                return response('service_unavailable',rid,503)
+                return recorded(response('service_unavailable',rid,503))
             with TemporaryDirectory(prefix='speechsense-') as tmp:
                 path=Path(tmp)/'input.audio'
                 path.write_bytes(data)
                 async with app.state.lock:
+                    started = time.perf_counter()
                     try:
                         text=await run_in_threadpool(r.asr,str(path))
                     except Exception:
-                        return response('asr_error',rid,422)
+                        return recorded(response('asr_error',rid,422))
+                    finally:
+                        stages.labels('asr').observe(time.perf_counter()-started)
                     if not isinstance(text,str) or not text.strip():
-                        return response('asr_error',rid,422)
-                    return await run_in_threadpool(classify,r,text,rid)
+                        return recorded(response('asr_error',rid,422))
+                    return recorded(await run_in_threadpool(classify,r,text,rid,stages))
         finally:
             await file.close()
     return app
