@@ -9,3 +9,4 @@ sacremoses==0.1.1
 nlpaug==1.1.11
 pytest==8.3.5
 pyarrow==19.0.1
+optuna==4.8.0
