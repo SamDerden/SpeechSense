@@ -1,0 +1,8 @@
+fastapi==0.128.2
+uvicorn==0.48.0
+python-multipart==0.0.29
+prometheus-client==0.25.0
+transformers==4.49.0
+numpy==1.26.4
+scikit-learn==1.8.0
+sentencepiece==0.2.0
