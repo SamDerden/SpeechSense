@@ -1,0 +1,200 @@
+"""SpeechSense API. No implicit public model fallback."""
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Callable, Literal, Sequence
+from uuid import uuid4
+import asyncio
+import hashlib
+import logging
+import math
+import os
+import pickle
+import re
+
+from fastapi import FastAPI, File, UploadFile, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+from starlette.concurrency import run_in_threadpool
+
+LABELS = ('neutral', 'positive', 'negative')
+MAX_TEXT = 10000
+MAX_AUDIO = 20 * 1024 * 1024
+logger = logging.getLogger(__name__)
+
+
+class TextInput(BaseModel):
+    text: str
+
+
+class Result(BaseModel):
+    status: Literal['ok','ood','invalid_input','asr_error','model_error','service_unavailable']
+    text: str | None = None
+    sentiment_id: int | None = None
+    sentiment: str | None = None
+    confidence: float | None = None
+    probabilities: dict[str, float] | None = None
+    model_version: str | None = None
+    request_id: str
+
+
+@dataclass
+class Runtime:
+    sentiment: Callable[[str], Sequence[float]]
+    ood: Callable[[str], bool]
+    model_version: str
+    asr: Callable[[str], str] | None = None
+    thresholds: tuple[float, float, float] = (0., 0., 0.)
+
+
+def clean_text(text):
+    # Same text cleaning as the common dataset pipeline.
+    return re.sub(r'\s+', ' ', re.sub(r'<[^>]+>|https?://\S+|www\.\S+|\S+@\S+', ' ', text[:MAX_TEXT])).strip()
+
+
+def response(status, request_id, http_status=200, **kwargs):
+    return JSONResponse(status_code=http_status, content=Result(status=status, request_id=request_id, **kwargs).model_dump())
+
+
+def policy(probabilities, thresholds):
+    p = tuple(float(x) for x in probabilities)
+    t = tuple(float(x) for x in thresholds)
+    if len(p)!=3 or len(t)!=3 or any(not math.isfinite(x) or not 0<=x<=1 for x in (*p,*t)) or not math.isclose(sum(p),1,abs_tol=1e-5,rel_tol=0):
+        raise ValueError('Invalid probabilities or thresholds')
+    eligible = [i for i in range(3) if p[i]>=t[i]]
+    idx = max(eligible or range(3),key=lambda i:p[i])
+    return idx, p
+
+
+def classify(runtime, text, rid):
+    if not text.strip() or len(text)>MAX_TEXT:
+        return response('invalid_input',rid,422)
+    cleaned=clean_text(text)
+    if not cleaned:
+        return response('invalid_input',rid,422)
+    if runtime is None:
+        return response('service_unavailable',rid,503)
+    try:
+        if runtime.ood(cleaned):
+            return response('ood',rid,text=text,model_version=runtime.model_version)
+        idx,p=policy(runtime.sentiment(cleaned),runtime.thresholds)
+        return response('ok',rid,text=text,sentiment_id=idx,sentiment=LABELS[idx],confidence=p[idx],probabilities=dict(zip(LABELS,p)),model_version=runtime.model_version)
+    except Exception:
+        logger.warning('Inference failed; request_id=%s',rid)
+        return response('model_error',rid,500)
+
+
+def load_runtime():
+    model_dir=os.environ.get('SPEECHSENSE_MODEL_DIR')
+    ood_path=os.environ.get('SPEECHSENSE_OOD_PATH')
+    ood_sha=os.environ.get('SPEECHSENSE_OOD_SHA256')
+    version=os.environ.get('SPEECHSENSE_MODEL_VERSION')
+    if not all((model_dir,ood_path,ood_sha,version)):
+        return None
+    if not Path(model_dir).is_dir() or not Path(ood_path).is_file():
+        return None
+    # Only a trusted, explicitly configured local research artifact may be loaded.
+    payload=Path(ood_path).read_bytes()
+    if hashlib.sha256(payload).hexdigest()!=ood_sha:
+        raise ValueError('OOD artifact checksum mismatch')
+    artifact=pickle.loads(payload)
+    vec,clf=artifact['vec_ood'],artifact['ood_clf']
+    if list(clf.classes_)!=[0,1]:
+        raise ValueError('Invalid OOD label order')
+    threshold=float(artifact['threshold'])
+    if not 0<=threshold<=1:
+        raise ValueError('Invalid OOD threshold')
+    import torch
+    from transformers import AutoConfig, AutoTokenizer, AutoModelForSequenceClassification, pipeline
+    cfg=AutoConfig.from_pretrained(model_dir,local_files_only=True)
+    if cfg.num_labels!=3 or tuple(cfg.id2label[i].lower() for i in range(3))!=LABELS:
+        raise ValueError('Invalid model label order')
+    if getattr(cfg,'speechsense_head',None):
+        from src.transformer_heads import load_model
+        model=load_model(model_dir)
+    else:
+        model=AutoModelForSequenceClassification.from_pretrained(model_dir,local_files_only=True)
+    tokenizer=AutoTokenizer.from_pretrained(model_dir,local_files_only=True)
+    device=torch.device('cuda' if torch.cuda.is_available() else 'cpu')
+    model.to(device).eval()
+    max_length=int(os.environ.get('SPEECHSENSE_MAX_LENGTH','128'))
+    if not 1<=max_length<=int(getattr(cfg,'max_position_embeddings',512)):
+        raise ValueError('Invalid token limit')
+    def sentiment(text):
+        inputs=tokenizer(text,return_tensors='pt',truncation=True,max_length=max_length)
+        with torch.inference_mode():
+            return model(**{k:v.to(device) for k,v in inputs.items()}).logits.float().softmax(-1)[0].cpu().tolist()
+    def ood(text):
+        # ML stage of the historical cascade. Rule-stage validation remains a research task.
+        return float(clf.predict_proba(vec.transform([text]))[0,1])>threshold
+    asr=None
+    asr_dir=os.environ.get('SPEECHSENSE_ASR_DIR')
+    if asr_dir and Path(asr_dir).is_dir():
+        recognizer=pipeline('automatic-speech-recognition',model=asr_dir,device=0 if device.type=='cuda' else -1,chunk_length_s=30)
+        def asr(path):
+            return recognizer(path,generate_kwargs={'language':'russian','task':'transcribe'})['text'].strip()
+    thresholds=tuple(float(v) for v in os.environ.get('SPEECHSENSE_THRESHOLDS','0,0,0').split(','))
+    policy((1.,0.,0.),thresholds)
+    return Runtime(sentiment,ood,version,asr,thresholds)
+
+
+def audio_signature(header):
+    return header.startswith((b'OggS',b'RIFF',b'fLaC',b'ID3')) or header[4:8]==b'ftyp' or (len(header)>=2 and header[0]==255 and header[1]&224==224)
+
+
+def create_app(runtime=None):
+    @asynccontextmanager
+    async def lifespan(app):
+        app.state.lock=asyncio.Lock()
+        try:
+            app.state.runtime=runtime if runtime is not None else await run_in_threadpool(load_runtime)
+        except Exception:
+            logger.warning('Model initialization failed; service not ready')
+            app.state.runtime=None
+        yield
+    app=FastAPI(title='SpeechSense',version='1.0',lifespan=lifespan)
+    @app.exception_handler(RequestValidationError)
+    async def validation_error(request: Request, exc: RequestValidationError):
+        return response('invalid_input',uuid4().hex,422)
+    @app.get('/health')
+    def health():
+        return {'status':'ok'}
+    @app.get('/ready')
+    def ready():
+        r=app.state.runtime
+        return JSONResponse(status_code=200 if r is not None and r.asr is not None else 503,content={'ready':r is not None and r.asr is not None,'text_ready':r is not None,'audio_ready':r is not None and r.asr is not None})
+    @app.post('/v1/predict/text',response_model=Result)
+    async def predict_text(data:TextInput):
+        rid=uuid4().hex
+        async with app.state.lock:
+            return await run_in_threadpool(classify,app.state.runtime,data.text,rid)
+    @app.post('/predict',response_model=Result)
+    @app.post('/v1/predict/audio',response_model=Result)
+    async def predict_audio(file:UploadFile=File(...)):
+        rid=uuid4().hex
+        try:
+            data=await file.read(MAX_AUDIO+1)
+            if not data or len(data)>MAX_AUDIO or not audio_signature(data[:16]):
+                return response('invalid_input',rid,413 if len(data)>MAX_AUDIO else 422)
+            r=app.state.runtime
+            if r is None or r.asr is None:
+                return response('service_unavailable',rid,503)
+            with TemporaryDirectory(prefix='speechsense-') as tmp:
+                path=Path(tmp)/'input.audio'
+                path.write_bytes(data)
+                async with app.state.lock:
+                    try:
+                        text=await run_in_threadpool(r.asr,str(path))
+                    except Exception:
+                        return response('asr_error',rid,422)
+                    if not isinstance(text,str) or not text.strip():
+                        return response('asr_error',rid,422)
+                    return await run_in_threadpool(classify,r,text,rid)
+        finally:
+            await file.close()
+    return app
+
+
+app=create_app()
