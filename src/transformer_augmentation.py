@@ -1,32 +1,65 @@
+"""Train-only neutral augmentation with provenance and conservative filtering."""
 import pandas as pd
 import random
+import re
+import hashlib
+
+NEGATION = re.compile(r'\b(?:не|нет|ни|никогда|ничего|нельзя|без)\b',re.I)
+
+
+def preserves_negation(source, value):
+    # Conservative guard, not a proof of semantic equivalence.
+    return sorted(NEGATION.findall(source.casefold())) == sorted(NEGATION.findall(value.casefold()))
+
 
 def augment(train, technique, limit=3000, seed=42, device=-1):
     rng=random.Random(seed)
-    texts=train.loc[train.sentiment==0,"text"].drop_duplicates().tolist()
-    rng.shuffle(texts)
+    rows_in=list(train.loc[train.sentiment==0,["row_id","text"]].itertuples(index=False,name=None))
+    rng.shuffle(rows_in)
+    from huggingface_hub import HfApi
+    api=HfApi()
     if technique=="back_translation":
         from transformers import pipeline
-        forward=pipeline("translation",model="Helsinki-NLP/opus-mt-ru-en",device=device)
-        backward=pipeline("translation",model="Helsinki-NLP/opus-mt-en-ru",device=device)
+        names=["Helsinki-NLP/opus-mt-ru-en","Helsinki-NLP/opus-mt-en-ru"]
+        revisions=[api.model_info(n).sha for n in names]
+        forward=pipeline("translation",model=names[0],revision=revisions[0],device=device)
+        backward=pipeline("translation",model=names[1],revision=revisions[1],device=device)
         def transform(t):
-            return backward(forward(t,truncation=True,max_length=256)[0]["translation_text"],truncation=True,max_length=256)[0]["translation_text"]
+            return backward(forward(t,truncation=True,max_length=128)[0]["translation_text"],truncation=True,max_length=128)[0]["translation_text"]
+        attempts=2
     elif technique=="contextual":
         import nlpaug.augmenter.word as naw
-        aug=naw.ContextualWordEmbsAug(model_path="DeepPavlov/rubert-base-cased",action="substitute",aug_min=1,aug_max=3,aug_p=.2,device="cuda" if device>=0 else "cpu")
+        from huggingface_hub import snapshot_download
+        from huggingface_hub.utils import RepositoryNotFoundError
+        original="distilbert-base-russian-cased"
+        try:
+            revision=api.model_info(original).sha
+            name=original
+        except RepositoryNotFoundError:
+            name="DeepPavlov/rubert-base-cased"
+            revision=api.model_info(name).sha
+        names=[name]
+        revisions=[revision]
+        model_path=snapshot_download(name,revision=revision)
+        aug=naw.ContextualWordEmbsAug(model_path=model_path,action="substitute",aug_min=1,aug_max=3,aug_p=.2,device="cuda" if device>=0 else "cpu")
         def transform(t):
             result=aug.augment(t)
             return result[0] if isinstance(result,list) and result else result
+        attempts=1
     else:
         raise ValueError(technique)
     seen=set(train.text.str.casefold())
     rows=[]
-    for t in texts[:limit]:
-        value=transform(t)
-        if isinstance(value,str) and len(value.strip())>=10 and value.strip().casefold() not in seen:
+    for source_id,t in rows_in[:limit]:
+        for _ in range(attempts):
+            value=transform(t)
+            if not isinstance(value,str):
+                continue
             value=value.strip()
+            if len(value)<10 or value.casefold() in seen or not preserves_negation(t,value):
+                continue
             seen.add(value.casefold())
-            rows.append({"text":value,"sentiment":0})
+            rows.append({"text":value,"sentiment":0,"source_row_id":source_id,"augmentation":technique,"augmentation_models":";".join(names),"augmentation_revisions":";".join(revisions)})
     if not rows:
-        raise RuntimeError("No unique augmented texts")
+        raise RuntimeError("No unique augmented texts after filtering")
     return pd.DataFrame(rows)
