@@ -1,0 +1,46 @@
+name: Проверка контейнеров и мониторинга
+on:
+  pull_request:
+    paths:
+      - 'server/**'
+      - 'telegram_bot/**'
+      - 'tests/test_api.py'
+      - 'docker-compose.yml'
+      - 'monitoring/**'
+      - '.dockerignore'
+      - '.env.example'
+      - '.github/workflows/deployment.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compose:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose --profile bot --profile monitoring config --quiet
+      - run: docker compose --profile bot build
+      - run: docker compose --profile monitoring up -d server prometheus
+      - name: Проверка HTTP и отсутствия подмены модели
+        run: |
+          set -e
+          for i in $(seq 1 30); do curl -fsS http://localhost:8000/health && break; sleep 2; done
+          curl -fsS http://localhost:8000/health
+          test "$(curl -s -o /tmp/ready.json -w '%{http_code}' http://localhost:8000/ready)" = 503
+          test "$(curl -s -o /tmp/pred.json -w '%{http_code}' -H 'Content-Type: application/json' -d '{"text":"Спасибо за заказ"}' http://localhost:8000/v1/predict/text)" = 503
+          python -c 'import json; d=json.load(open("/tmp/pred.json")); assert d["status"]=="service_unavailable" and d["probabilities"] is None'
+          curl -fsS http://localhost:8000/metrics | grep 'speechsense_predictions_total{sentiment="none",status="service_unavailable"} 1.0'
+      - name: Проверка сбора метрик
+        run: |
+          for i in $(seq 1 12); do
+            if curl -fsS 'http://localhost:9090/api/v1/query?query=up%7Bjob%3D%22speechsense%22%7D' | python -c 'import json,sys; r=json.load(sys.stdin)["data"]["result"]; assert r and r[0]["value"][1]=="1"'; then exit 0; fi
+            sleep 5
+          done
+          exit 1
+      - run: docker compose restart server
+      - run: |
+          for i in $(seq 1 30); do curl -fsS http://localhost:8000/health && exit 0; sleep 2; done
+          exit 1
+      - if: always()
+        run: docker compose --profile bot --profile monitoring down -v

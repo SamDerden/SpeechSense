@@ -73,3 +73,19 @@ def test_existing_bot_rendering():
     assert 'Спасибо [за] *заказ*' in reply
     assert 'недоступен' in render_result({'status':'service_unavailable'})
     assert 'Ошибка модели' in render_result({'status':'ok','sentiment':'positive','probabilities':{'positive':1}})
+
+
+def test_prometheus_metrics():
+    with TestClient(create_app(runtime(lambda path:'Спасибо'))) as c:
+        c.post('/v1/predict/text',json={'text':'Спасибо за заказ'})
+        c.post('/v1/predict/text',json={'text':'off topic'})
+        c.post('/v1/predict/audio',files={'file':('a.ogg',b'OggSsample','audio/ogg')})
+        c.post('/v1/predict/text',json={})
+        metrics=c.get('/metrics').text
+        assert 'speechsense_requests_total{code="200",route="/v1/predict/text"} 2.0' in metrics
+        assert 'speechsense_predictions_total{sentiment="none",status="ood"} 1.0' in metrics
+        assert 'speechsense_predictions_total{sentiment="neutral",status="ok"} 2.0' in metrics
+        assert 'speechsense_stage_seconds_count{stage="asr"} 1.0' in metrics
+        assert 'speechsense_model_ready{kind="audio"} 1.0' in metrics
+        assert 'speechsense_active_requests 0.0' in metrics
+        assert 'Спасибо' not in metrics and 'off topic' not in metrics
