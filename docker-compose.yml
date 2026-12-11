@@ -1,0 +1,45 @@
+services:
+  server:
+    build:
+      context: .
+      dockerfile: server/Dockerfile
+    environment:
+      SPEECHSENSE_MODEL_DIR: /models/sentiment
+      SPEECHSENSE_ASR_DIR: /models/asr
+      SPEECHSENSE_OOD_PATH: /models/ood.pkl
+      SPEECHSENSE_OOD_SHA256: ${SPEECHSENSE_OOD_SHA256:-}
+      SPEECHSENSE_MODEL_VERSION: ${SPEECHSENSE_MODEL_VERSION:-}
+      SPEECHSENSE_THRESHOLDS: ${SPEECHSENSE_THRESHOLDS:-0,0,0}
+    volumes:
+      - ${SPEECHSENSE_MODELS_DIR:-./models}:/models:ro
+    ports:
+      - "127.0.0.1:8000:8000"
+    restart: unless-stopped
+    init: true
+    security_opt: ["no-new-privileges:true"]
+  bot:
+    profiles: ["bot"]
+    build:
+      context: .
+      dockerfile: telegram_bot/Dockerfile
+    environment:
+      BOT_TOKEN: ${BOT_TOKEN:-}
+      SPEECHSENSE_SERVER_URL: http://server:8000
+    depends_on:
+      server:
+        condition: service_healthy
+    restart: "no"
+    init: true
+    security_opt: ["no-new-privileges:true"]
+  prometheus:
+    profiles: ["monitoring"]
+    image: prom/prometheus:v3.2.1
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+    command: ["--config.file=/etc/prometheus/prometheus.yml","--storage.tsdb.retention.time=7d"]
+    ports:
+      - "127.0.0.1:9090:9090"
+    restart: unless-stopped
+volumes:
+  prometheus-data:
