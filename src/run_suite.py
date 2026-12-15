@@ -159,7 +159,8 @@ def main():
     revisions=json.loads(revfile.read_text()) if revfile.exists() else {}
     def revision(model):
         if model not in revisions:
-            revisions[model]=api.model_info(MODELS[model]).sha
+            info=api.model_info(MODELS[model])
+            revisions[model]=info.sha
             if not revisions[model]: raise ValueError("Missing model commit SHA")
             revfile.write_text(json.dumps(revisions,indent=2))
         return revisions[model]
@@ -221,8 +222,8 @@ def main():
         def distill():
             teacher,args=baselines[best]
             call("transformer_runner.py",args+["--teacher-only"])
-            result=run("tiny","distillation",extra=["--teacher-logits",str(teacher/"teacher_logits.csv")])
-            comparison={"teacher":best,"student_baseline_macro_f1":score(baselines["tiny"]),"distilled_macro_f1":score(result)}
+            result=run("tiny","distillation",extra=["--teacher-logits",str(teacher/"teacher_logits.csv"),"--learning-rate","3e-5","--epochs","3"])
+            comparison={"teacher":best,"student":"tiny","student_baseline_macro_f1":score(baselines["tiny"]),"distilled_macro_f1":score(result),"baseline_resources":json.loads((baselines["tiny"][0]/"resources.json").read_text()),"student_resources":json.loads((result[0]/"resources.json").read_text()),"same_architecture_as_teacher":best=="tiny"}
             (root/"distillation_comparison.json").write_text(json.dumps(comparison,indent=2))
             return result
         task("distillation",distill)
@@ -239,6 +240,8 @@ def main():
             if value is not None: historical[seed]=value
         if len(historical)==3: task("seed_ensemble_historical",lambda:ensemble("seed_ensemble_historical",[historical[k] for k in (42,1337,2024)]))
         else: statuses["seed_ensemble_historical"]={"status":"BLOCKED","error":"Missing seed member"}
+        if not a.selection_only:
+            task("historical_rubert_exp17",lambda:run("rubert",extra=["--batch","8","--epochs","3","--accumulation","4","--scheduler","linear","--periodic-checkpoint-steps","500"],variant="_exp17"))
         advanced={}
         for tech in (["back_translation","contextual"] if a.selection_only else TECHNIQUES):
             value=task(tech,lambda tech=tech:run(best,tech))
