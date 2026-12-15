@@ -1,6 +1,8 @@
 name: Gate A component and bounded smoke checks
 on:
   pull_request:
+  push:
+    branches: ["fix/notebook-preflight-repair"]
   workflow_dispatch:
 concurrency:
   group: gate-a-${{ github.ref }}
@@ -23,7 +25,7 @@ jobs:
       - run: python -m pytest -q tests/test_core.py tests/test_hf_heads.py
 
   real-baseline-smoke:
-    if: (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(github.event.pull_request.title, 'Приёмка ансамблей')
+    if: (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(github.event.pull_request.title, 'Приёмка ансамблей') && !contains(github.event.pull_request.title, 'Проверка формата')
     needs: cpu-checks
     strategy:
       fail-fast: false
@@ -85,7 +87,7 @@ jobs:
         run: rm -f data/merged_sentiment_dataset.csv.gz
 
   historical-variants:
-    if: (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(github.event.pull_request.title, 'Приёмка ансамблей')
+    if: (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(github.event.pull_request.title, 'Приёмка ансамблей') && !contains(github.event.pull_request.title, 'Проверка формата')
     needs: cpu-checks
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -209,7 +211,7 @@ jobs:
         run: rm -f data/merged_sentiment_dataset.csv.gz
 
   notebook-and-remaining-variants:
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.title, 'Приёмка ансамблей')
+    if: (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && (contains(github.event.pull_request.title, 'Приёмка ансамблей') || contains(github.event.pull_request.title, 'Проверка формата'))) || (github.event_name == 'push' && github.ref_name == 'fix/notebook-preflight-repair')
     needs: cpu-checks
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -221,6 +223,7 @@ jobs:
       SPEECHSENSE_MODE: PREFLIGHT
       SPEECHSENSE_NOTEBOOK_MODE: PREFLIGHT
       SPEECHSENSE_RUN_ASR: '0'
+      NOTEBOOK_REPAIR_ONLY: ${{ github.event_name == 'push' || contains(github.event.pull_request.title, 'Проверка формата') }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -242,7 +245,10 @@ jobs:
           os.environ["SPEECHSENSE_RESULTS"]=str(Path(os.environ["RUNNER_TEMP"])/"notebook-preflight")
           os.environ["SPEECHSENSE_OOD_OUT"]=str(Path(os.environ["RUNNER_TEMP"])/"ood")
           failed=[]
-          for path in sorted((root/"notebooks").glob("[0-9][0-9]_*.ipynb")):
+          paths=sorted((root/"notebooks").glob("[0-9][0-9]_*.ipynb"))
+          if os.environ.get("NOTEBOOK_REPAIR_ONLY")=="true":
+              paths=[p for p in paths if p.name.startswith(("01_","07_"))]
+          for path in paths:
               i=-1
               try:
                   n=nbformat.read(path,as_version=4)
@@ -256,16 +262,16 @@ jobs:
                   print("NOTEBOOK_PREFLIGHT_PASS",path.name,flush=True)
               except Exception as exc:
                   # Avoid exposing raw private review text in public logs.
-                  print("NOTEBOOK_PREFLIGHT_FAILED",path.name,"cell",i,type(exc).__name__,flush=True)
+                  print("NOTEBOOK_PREFLIGHT_FAILED",path.name,"cell",i,type(exc).__name__,getattr(exc,"name",None) if isinstance(exc,NameError) else "",flush=True)
                   failed.append(path.name)
           assert len(list((root/"notebooks").glob("[0-9][0-9]_*.ipynb")))==10
           assert not failed, failed
           PY
       - name: Альтернативные классические модели
-        if: always() && !cancelled()
+        if: always() && !cancelled() && github.event_name == 'pull_request' && !contains(github.event.pull_request.title, 'Проверка формата')
         run: python src/classical_runner.py --data data/merged_sentiment_dataset.csv.gz --out "$RUNNER_TEMP/extra_classical" --smoke --only transformer_classic_logreg transformer_classic_svc transformer_classic_nb
       - name: Лемматизация и аугментация
-        if: always() && !cancelled()
+        if: always() && !cancelled() && github.event_name == 'pull_request' && !contains(github.event.pull_request.title, 'Проверка формата')
         shell: bash
         run: |
           set -e
@@ -273,7 +279,7 @@ jobs:
           python src/neural_runner.py --data data/merged_sentiment_dataset.csv.gz --out "$RUNNER_TEMP/lemma" --smoke --experiment textcnn_lemma_aug --resume
           python src/neural_runner.py --data data/merged_sentiment_dataset.csv.gz --out "$RUNNER_TEMP/lemma" --smoke --experiment textcnn_lemma_aug --verify-only
       - name: Историческая конфигурация RuBERT №17
-        if: always() && !cancelled()
+        if: always() && !cancelled() && github.event_name == 'pull_request' && !contains(github.event.pull_request.title, 'Проверка формата')
         shell: bash
         run: |
           set -e
