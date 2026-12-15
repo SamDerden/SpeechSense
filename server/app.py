@@ -10,6 +10,9 @@ import hashlib
 import logging
 import json
 import time
+import subprocess
+import wave
+from datetime import datetime, timezone
 import math
 import os
 import pickle
@@ -25,6 +28,8 @@ from starlette.concurrency import run_in_threadpool
 LABELS = ('neutral', 'positive', 'negative')
 MAX_TEXT = 10000
 MAX_AUDIO = 20 * 1024 * 1024
+MAX_AUDIO_SECONDS = 600
+MAX_REQUEST_WAIT_SECONDS = 15
 logger = logging.getLogger(__name__)
 
 
@@ -66,7 +71,8 @@ def policy(probabilities, thresholds):
     t = tuple(float(x) for x in thresholds)
     if len(p)!=3 or len(t)!=3 or any(not math.isfinite(x) or not 0<=x<=1 for x in (*p,*t)) or not math.isclose(sum(p),1,abs_tol=1e-5,rel_tol=0):
         raise ValueError('Invalid probabilities or thresholds')
-    eligible = [i for i in range(3) if p[i]>=t[i]]
+    # Same fallback semantics as transformer_ensemble.predict: zero-mass candidates do not win.
+    eligible = [i for i in range(3) if p[i]>0 and p[i]>=t[i]]
     idx = max(eligible or range(3),key=lambda i:p[i])
     return idx, p
 
@@ -100,15 +106,82 @@ def classify(runtime, text, rid, stages=None):
         return response('model_error',rid,500)
 
 
+def verify_model_manifest(directory, expected_sha, version):
+    """The outer digest is provided through trusted deployment configuration."""
+    directory=Path(directory).resolve()
+    manifest=directory/"manifest.json"
+    if not manifest.is_file() or manifest.is_symlink() or not re.fullmatch(r"[a-f0-9]{64}",expected_sha or ""):
+        raise ValueError("Trusted model manifest required")
+    raw=manifest.read_bytes()
+    if hashlib.sha256(raw).hexdigest()!=expected_sha:
+        raise ValueError("Model manifest checksum mismatch")
+    info=json.loads(raw)
+    if info.get("model_version")!=version or info.get("format")!="hf" or info.get("label_mapping")!={"0":"neutral","1":"positive","2":"negative"}:
+        raise ValueError("Incompatible model manifest")
+    files=info.get("files")
+    if not isinstance(files,dict) or not files:
+        raise ValueError("Missing model artifact hashes")
+    actual=set()
+    for path in directory.rglob("*"):
+        if path.is_symlink():
+            raise ValueError("Symlinks not allowed in model bundle")
+        if path.is_file() and path!=manifest:
+            actual.add(path.relative_to(directory).as_posix())
+    if set(files)!=actual or "config.json" not in files or not any(name.endswith(".safetensors") for name in files):
+        raise ValueError("Incomplete or unexpected model files")
+    if any(name.endswith((".bin",".pt",".pth",".pkl",".joblib")) for name in files):
+        raise ValueError("Unsafe model serialization")
+    for name,digest in files.items():
+        path=directory/name
+        if not path.resolve().is_relative_to(directory) or not re.fullmatch(r"[a-f0-9]{64}",digest or ""):
+            raise ValueError("Invalid artifact path or digest")
+        with path.open("rb") as f:
+            if hashlib.file_digest(f,"sha256").hexdigest()!=digest:
+                raise ValueError("Model file checksum mismatch")
+    thresholds=tuple(info.get("decision_policy",{}).get("thresholds",()))
+    policy((1.,0.,0.),thresholds)
+    return thresholds
+
+
+def audio_format(header):
+    if header.startswith(b"OggS"): return "ogg"
+    if header.startswith(b"RIFF") and header[8:12]==b"WAVE": return "wav"
+    if header.startswith(b"fLaC"): return "flac"
+    if header.startswith(b"ID3") or (len(header)>=2 and header[0]==255 and header[1]&224==224): return "mp3"
+    if header[4:8]==b"ftyp": return "mov"
+    raise ValueError("Unsupported audio format")
+
+
+def decode_audio(path, output, max_seconds=MAX_AUDIO_SECONDS):
+    """Bounded local audio decoding, no network/playlist demuxers."""
+    path,output=Path(path),Path(output)
+    with path.open("rb") as stream:
+        fmt=audio_format(stream.read(16))
+    base=["-v","error","-protocol_whitelist","file,pipe","-f",fmt]
+    probe=subprocess.run(["ffprobe",*base,"-select_streams","a:0","-show_entries","stream=codec_type:format=duration","-of","json",str(path)],capture_output=True,timeout=15,check=True)
+    meta=json.loads(probe.stdout)
+    if not meta.get("streams"): raise ValueError("Audio stream missing")
+    duration=float(meta["format"]["duration"])
+    if not math.isfinite(duration) or not 0<duration<=max_seconds: raise ValueError("Invalid audio duration")
+    subprocess.run(["ffmpeg","-nostdin",*base,"-i",str(path),"-map","0:a:0","-vn","-ac","1","-ar","16000","-t",str(max_seconds+1),"-c:a","pcm_s16le","-f","wav","-y",str(output)],capture_output=True,timeout=30,check=True)
+    with wave.open(str(output),"rb") as f:
+        decoded=f.getnframes()/f.getframerate()
+        if not 0<decoded<=max_seconds or f.getnchannels()!=1 or f.getframerate()!=16000:
+            raise ValueError("Decoded audio exceeds limits")
+    return output
+
+
 def load_runtime():
     model_dir=os.environ.get('SPEECHSENSE_MODEL_DIR')
     ood_path=os.environ.get('SPEECHSENSE_OOD_PATH')
     ood_sha=os.environ.get('SPEECHSENSE_OOD_SHA256')
     version=os.environ.get('SPEECHSENSE_MODEL_VERSION')
-    if not all((model_dir,ood_path,ood_sha,version)):
+    model_sha=os.environ.get('SPEECHSENSE_MODEL_MANIFEST_SHA256')
+    if not all((model_dir,ood_path,ood_sha,version,model_sha)):
         return None
     if not Path(model_dir).is_dir() or not Path(ood_path).is_file():
         return None
+    thresholds=verify_model_manifest(model_dir,model_sha,version)
     # Only a trusted, explicitly configured local research artifact may be loaded.
     payload=Path(ood_path).read_bytes()
     if hashlib.sha256(payload).hexdigest()!=ood_sha:
@@ -129,7 +202,7 @@ def load_runtime():
         from src.transformer_heads import load_model
         model=load_model(model_dir)
     else:
-        model=AutoModelForSequenceClassification.from_pretrained(model_dir,local_files_only=True)
+        model=AutoModelForSequenceClassification.from_pretrained(model_dir,local_files_only=True,use_safetensors=True)
     tokenizer=AutoTokenizer.from_pretrained(model_dir,local_files_only=True)
     device=torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     model.to(device).eval()
@@ -146,16 +219,20 @@ def load_runtime():
     asr=None
     asr_dir=os.environ.get('SPEECHSENSE_ASR_DIR')
     if asr_dir and Path(asr_dir).is_dir():
-        recognizer=pipeline('automatic-speech-recognition',model=asr_dir,device=0 if device.type=='cuda' else -1,chunk_length_s=30)
+        recognizer=pipeline('automatic-speech-recognition',model=asr_dir,device=0 if device.type=='cuda' else -1,chunk_length_s=30,model_kwargs={'local_files_only':True,'use_safetensors':True})
         def asr(path):
-            return recognizer(path,generate_kwargs={'language':'russian','task':'transcribe'})['text'].strip()
-    thresholds=tuple(float(v) for v in os.environ.get('SPEECHSENSE_THRESHOLDS','0,0,0').split(','))
-    policy((1.,0.,0.),thresholds)
+            with TemporaryDirectory(prefix='speechsense-decoded-') as tmp:
+                decoded=decode_audio(path,Path(tmp)/'decoded.wav')
+                return recognizer(str(decoded),generate_kwargs={'language':'russian','task':'transcribe'})['text'].strip()
     return Runtime(sentiment,ood,version,asr,thresholds)
 
 
 def audio_signature(header):
-    return header.startswith((b'OggS',b'RIFF',b'fLaC',b'ID3')) or header[4:8]==b'ftyp' or (len(header)>=2 and header[0]==255 and header[1]&224==224)
+    try:
+        audio_format(header)
+        return True
+    except ValueError:
+        return False
 
 
 def create_app(runtime=None):
@@ -176,7 +253,7 @@ def create_app(runtime=None):
             confidence.observe(body["confidence"])
         if body["text"] is not None:
             length.observe(len(body["text"]))
-        logger.info(json.dumps({"service":"speechsense","request_id":body["request_id"],"status":body["status"],"model_version":body["model_version"]}))
+        logger.info(json.dumps({"timestamp":datetime.now(timezone.utc).isoformat(),"level":"INFO","service":"speechsense","request_id":body["request_id"],"status":body["status"],"model_version":body["model_version"],"error_category":body["status"] if body["status"] not in ('ok','ood') else None}))
         return result
     @asynccontextmanager
     async def lifespan(app):
@@ -197,6 +274,17 @@ def create_app(runtime=None):
         if route not in {"/v1/predict/text", "/v1/predict/audio", "/predict"}:
             return await call_next(request)
         started = time.perf_counter()
+        size=request.headers.get('content-length')
+        cap=65536 if route=='/v1/predict/text' else MAX_AUDIO+65536
+        if size is not None:
+            try:
+                if int(size)>cap or int(size)<0:
+                    requests.labels(route,'413').inc()
+                    latency.labels(route).observe(time.perf_counter()-started)
+                    return recorded(response('invalid_input',uuid4().hex,413))
+            except ValueError:
+                requests.labels(route,'422').inc()
+                return recorded(response('invalid_input',uuid4().hex,422))
         active.inc()
         code = 500
         try:
@@ -223,8 +311,14 @@ def create_app(runtime=None):
     @app.post('/v1/predict/text',response_model=Result)
     async def predict_text(data:TextInput):
         rid=uuid4().hex
-        async with app.state.lock:
+        try:
+            await asyncio.wait_for(app.state.lock.acquire(),timeout=MAX_REQUEST_WAIT_SECONDS)
+        except asyncio.TimeoutError:
+            return recorded(response('service_unavailable',rid,503))
+        try:
             return recorded(await run_in_threadpool(classify,app.state.runtime,data.text,rid,stages))
+        finally:
+            app.state.lock.release()
     @app.post('/predict',response_model=Result)
     @app.post('/v1/predict/audio',response_model=Result)
     async def predict_audio(file:UploadFile=File(...)):
@@ -239,7 +333,11 @@ def create_app(runtime=None):
             with TemporaryDirectory(prefix='speechsense-') as tmp:
                 path=Path(tmp)/'input.audio'
                 path.write_bytes(data)
-                async with app.state.lock:
+                try:
+                    await asyncio.wait_for(app.state.lock.acquire(),timeout=MAX_REQUEST_WAIT_SECONDS)
+                except asyncio.TimeoutError:
+                    return recorded(response('service_unavailable',rid,503))
+                try:
                     started = time.perf_counter()
                     try:
                         text=await run_in_threadpool(r.asr,str(path))
@@ -250,6 +348,8 @@ def create_app(runtime=None):
                     if not isinstance(text,str) or not text.strip():
                         return recorded(response('asr_error',rid,422))
                     return recorded(await run_in_threadpool(classify,r,text,rid,stages))
+                finally:
+                    app.state.lock.release()
         finally:
             await file.close()
     return app
