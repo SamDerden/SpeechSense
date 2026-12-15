@@ -44,7 +44,14 @@ def models():
     kw = dict(ngram_range=(1, 2), min_df=3, max_features=100000)
     word = TfidfVectorizer(ngram_range=(1, 2), min_df=3, max_features=50000)
     char = TfidfVectorizer(analyzer='char_wb', ngram_range=(3, 5), min_df=3, max_features=30000)
+    # Original transformer notebook, cell 13: alternate TF-IDF settings.
+    # Fit the vectorizer inside each pipeline, including each calibration fold.
+    def alternative_vector():
+        return TfidfVectorizer(max_features=15000,ngram_range=(1,2),min_df=5,max_df=.95,sublinear_tf=True)
     return {
+        'transformer_classic_logreg': Pipeline([('vector',alternative_vector()),('model',LogisticRegression(C=.1,max_iter=1000,class_weight='balanced'))]),
+        'transformer_classic_svc': CalibratedClassifierCV(Pipeline([('vector',alternative_vector()),('model',LinearSVC(C=.1,class_weight='balanced',max_iter=2000))]),cv=5),
+        'transformer_classic_nb': Pipeline([('vector',alternative_vector()),('model',MultinomialNB(alpha=1.0))]),
         'nbsvm': Pipeline([('vector', TfidfVectorizer(token_pattern=r"\S+",sublinear_tf=True,**kw)), ('model', NBSVM())]),
         'multinomial': Pipeline([('vector', CountVectorizer(**kw)), ('model', MultinomialNB())]),
         'bernoulli': Pipeline([('vector', CountVectorizer(binary=True, **kw)), ('model', BernoulliNB())]),
