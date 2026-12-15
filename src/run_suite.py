@@ -10,6 +10,7 @@ import shutil
 import zipfile
 import platform
 import importlib.metadata
+import os
 import numpy as np
 from classical_runner import sample
 from dataset import splits, verify_splits, EXPECTED_SHA
@@ -33,10 +34,18 @@ def main():
     p.add_argument("--mode",choices=["PREFLIGHT","SMOKE","CLASSICAL","NEURAL","TRANSFORMERS_BASELINE","TRANSFORMERS_ADVANCED","RESUME","EXPORT","FULL","FINAL_EVALUATION"],default="PREFLIGHT")
     p.add_argument("--download-embeddings",action="store_true",help="Allow downloading original pretrained vector files")
     p.add_argument("--private-resume-export",action="store_true",help="Private bundle includes generated training text; never publish")
+    p.add_argument("--selection-only",action="store_true",help="Bounded acceptance of selection, both seed ensembles, distillation and augmented Top-3")
+    p.add_argument("--ci-ephemeral",action="store_true",help="Retain metrics, discard verified checkpoints only within RUNNER_TEMP")
     p.add_argument("--smoke",action="store_true",help="Compatibility alias for SMOKE")
     a = p.parse_args()
     mode = "SMOKE" if a.smoke else a.mode
     root = Path(a.out).resolve()
+    if a.selection_only and mode!="TRANSFORMERS_ADVANCED": raise ValueError("--selection-only requires TRANSFORMERS_ADVANCED")
+    if a.ci_ephemeral:
+        temp=os.environ.get("RUNNER_TEMP")
+        if os.environ.get("GITHUB_ACTIONS")!="true" or not temp or root==Path(temp).resolve() or not root.is_relative_to(Path(temp).resolve()):
+            raise PermissionError("Ephemeral cleanup is restricted to a dedicated GitHub Actions temp directory")
+        if root.exists() and any(root.iterdir()): raise ValueError("Ephemeral acceptance requires a fresh directory")
     root.mkdir(parents=True,exist_ok=True)
     if mode in ("FULL","FINAL_EVALUATION"):
         raise PermissionError("GATE A/B approval and final protocol required; full mode not accepted yet")
@@ -63,9 +72,11 @@ def main():
     src = Path(__file__).resolve().parent
     data = str(Path(a.data).resolve())
     parts = splits(data)
-    manifest = {"source_sha256":EXPECTED_SHA,"splits":verify_splits(parts),"mode":mode,"data_protocol":"V1","experiment_kind":"Smoke"}
+    manifest = {"source_sha256":EXPECTED_SHA,"splits":verify_splits(parts),"mode":mode,"data_protocol":"V1","experiment_kind":"Smoke","selection_only":a.selection_only,"ci_ephemeral":a.ci_ephemeral}
     env={"python":platform.python_version(),"platform":platform.platform(),"disk_free":shutil.disk_usage(root).free}
-    for package in ("torch","transformers","datasets","accelerate","numpy","pandas","scikit-learn","optuna"):
+    import psutil, torch
+    env.update(ram_bytes=psutil.virtual_memory().total,available_ram_bytes=psutil.virtual_memory().available,cuda=torch.version.cuda,gpus=[{"name":torch.cuda.get_device_name(i),"vram_bytes":torch.cuda.get_device_properties(i).total_memory} for i in range(torch.cuda.device_count())])
+    for package in ("torch","transformers","datasets","accelerate","numpy","pandas","scikit-learn","optuna","pyarrow","tokenizers","sentencepiece","nlpaug","navec","fasttext-wheel"):
         try: env[package]=importlib.metadata.version(package)
         except importlib.metadata.PackageNotFoundError: env[package]=None
     (root/"environment.json").write_text(json.dumps(env,indent=2))
@@ -73,7 +84,12 @@ def main():
     expected = val[["row_id","sentiment"]].rename(columns={"sentiment":"label"})
     manifest["smoke_train_ids"] = train.row_id.tolist()
     manifest["smoke_validation_ids"] = val.row_id.tolist()
-    (root/"manifest.json").write_text(json.dumps(manifest,indent=2))
+    manifest_path=root/"manifest.json"
+    if manifest_path.exists():
+        old=json.loads(manifest_path.read_text())
+        for k in ("source_sha256","splits","smoke_train_ids","smoke_validation_ids","data_protocol","experiment_kind"):
+            if old.get(k)!=manifest.get(k): raise ValueError("Incompatible suite manifest: "+k)
+    manifest_path.write_text(json.dumps(manifest,indent=2))
     if mode=="PREFLIGHT":
         print(json.dumps(manifest["splits"],indent=2))
         return
@@ -95,7 +111,6 @@ def main():
         task("classical",lambda:call("classical_runner.py",["--data",data,"--out",str(root/"classical"),"--smoke"]))
     if mode in ("SMOKE","NEURAL","RESUME"):
         from neural_runner import EXPERIMENTS
-        import os
         import gzip
         import urllib.request
         def embedding(kind):
@@ -149,6 +164,7 @@ def main():
             revfile.write_text(json.dumps(revisions,indent=2))
         return revisions[model]
     def run(model,tech="baseline",seed=42,extra=(),variant=""):
+        if a.ci_ephemeral and shutil.disk_usage(root).free<3*1024**3: raise RuntimeError("Insufficient CI disk for bounded run")
         dest=root/f"{model}_{tech}_{seed}{variant}"
         _,lr,epochs=BASELINE[model] if tech=="baseline" else (16,2e-5,2)
         batch=2 if model=="large" else (4 if model in ("rubert","sentiment","xlmr") else 8)
@@ -159,6 +175,11 @@ def main():
             call("transformer_runner.py",args)
         call("transformer_runner.py",args+["--verify-only"])
         load_predictions([dest/"validation_predictions.csv"],expected)
+        if a.ci_ephemeral:
+            for ckpt in dest.rglob("checkpoint-*"):
+                if ckpt.is_dir(): shutil.rmtree(ckpt)
+            if tech!="baseline" or seed!=42 or variant:
+                shutil.rmtree(dest/"best")
         return dest,args
     def score(d):
         return json.loads((d[0]/"validation_metrics.json").read_text())["macro_f1"]
@@ -169,6 +190,11 @@ def main():
         probs=np.tensordot(weights,stack,axes=1)
         t=tune(probs,ref.label) if thresholds else (0.,0.,0.)
         report=save_result(root/name,"validation",ref,probs,t,paths,weights)
+        policy_path=root/name/"decision_policy.json"
+        policy_path.write_text(json.dumps({"label_mapping":{"0":"neutral","1":"positive","2":"negative"},"thresholds":list(t),"weights":weights,"selection_split":"validation","members":[str(Path(p).parent.relative_to(root)) for p in paths]},indent=2))
+        from transformer_ensemble import predict
+        restored=json.loads(policy_path.read_text())
+        np.testing.assert_array_equal(predict(probs,restored["thresholds"]),np.asarray(__import__("pandas").read_csv(root/name/"validation_predictions.csv").prediction))
         if name.startswith("seed_ensemble"):
             values=[score(d) for d in members]
             report.update(individual_macro_f1=values,mean_macro_f1=float(np.mean(values)),std_macro_f1=float(np.std(values,ddof=1)))
@@ -181,6 +207,10 @@ def main():
     if mode!="TRANSFORMERS_BASELINE" and len(baselines)==len(MODELS):
         ranked=sorted(baselines,key=lambda m:score(baselines[m]),reverse=True)
         best=ranked[0]
+        (root/"selection.json").write_text(json.dumps({"ranked":[{"model":m,"macro_f1":score(baselines[m])} for m in ranked],"teacher":best,"top3":ranked[:3],"selection_split":"validation"},indent=2))
+        if a.ci_ephemeral:
+            for m,(dest,_) in baselines.items():
+                if m!=best: shutil.rmtree(dest/"best")
         if len(ranked)>=3:
             members=[baselines[m] for m in ranked[:3]]
             task("top3",lambda:ensemble("top3",members))
@@ -188,6 +218,15 @@ def main():
         else:
             statuses["top3"]={"status":"BLOCKED","error":"Fewer than three successful baselines"}
         task("thresholds",lambda:ensemble("thresholds",[baselines[best]],thresholds=True))
+        def distill():
+            teacher,args=baselines[best]
+            call("transformer_runner.py",args+["--teacher-only"])
+            result=run("tiny","distillation",extra=["--teacher-logits",str(teacher/"teacher_logits.csv")])
+            comparison={"teacher":best,"student_baseline_macro_f1":score(baselines["tiny"]),"distilled_macro_f1":score(result)}
+            (root/"distillation_comparison.json").write_text(json.dumps(comparison,indent=2))
+            return result
+        task("distillation",distill)
+        if a.ci_ephemeral: shutil.rmtree(baselines[best][0]/"best")
         seeds={42:baselines[best]}
         for seed in (43,44):
             value=task(f"seed_{seed}",lambda seed=seed:run(best,seed=seed))
@@ -200,13 +239,8 @@ def main():
             if value is not None: historical[seed]=value
         if len(historical)==3: task("seed_ensemble_historical",lambda:ensemble("seed_ensemble_historical",[historical[k] for k in (42,1337,2024)]))
         else: statuses["seed_ensemble_historical"]={"status":"BLOCKED","error":"Missing seed member"}
-        def distill():
-            teacher,args=baselines[best]
-            call("transformer_runner.py",args+["--teacher-only"])
-            return run("tiny","distillation",extra=["--teacher-logits",str(teacher/"teacher_logits.csv")])
-        task("distillation",distill)
         advanced={}
-        for tech in TECHNIQUES:
+        for tech in (["back_translation","contextual"] if a.selection_only else TECHNIQUES):
             value=task(tech,lambda tech=tech:run(best,tech))
             if value is not None: advanced[tech]=value
         if all(t in advanced for t in ("back_translation","contextual")):
@@ -224,6 +258,15 @@ def main():
     if mode!="TRANSFORMERS_BASELINE" and len(baselines)!=len(MODELS):
         statuses["advanced"]={"status":"BLOCKED","error":"All five baselines must pass before selection"}
     (root/"suite_status.json").write_text(json.dumps(statuses,indent=2))
+    matrix=[]
+    for f in sorted(root.glob("*/validation_metrics.json")):
+        cfg=f.with_name("config.json")
+        info=json.loads(cfg.read_text()) if cfg.exists() else {}
+        m=json.loads(f.read_text())
+        reload=f.with_name("reload_verified.json")
+        matrix.append({"experiment_id":f.parent.name,"model":info.get("model"),"revision":info.get("revision"),"technique":info.get("technique"),"seed":info.get("seed"),"macro_f1":m.get("macro_f1"),"accuracy":m.get("accuracy"),"validation_rows":len(val),"restore":json.loads(reload.read_text()) if reload.exists() else None,"experiment_kind":"Smoke"})
+    (root/"experiment_matrix.json").write_text(json.dumps(matrix,indent=2))
+    print(json.dumps({"status":statuses,"experiment_matrix":matrix},indent=2))
     if not statuses or any(s["status"]!="PASS" for s in statuses.values()):
         raise SystemExit(1)
     (root/"suite_complete.json").write_text(json.dumps({"mode":mode,"status":"PASS","note":"Transformer smoke does not authorize full training"},indent=2))
