@@ -25,7 +25,7 @@ jobs:
       - run: python -m pytest -q tests/test_core.py tests/test_hf_heads.py
 
   real-baseline-smoke:
-    if: (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(github.event.pull_request.title, 'Приёмка ансамблей') && !contains(github.event.pull_request.title, 'Проверка формата')
+    if: (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(github.event.pull_request.title, 'Приёмка ансамблей') && !contains(github.event.pull_request.title, 'Проверка формата') && !contains(github.event.pull_request.title, 'Восстановление сессий')
     needs: cpu-checks
     strategy:
       fail-fast: false
@@ -87,7 +87,7 @@ jobs:
         run: rm -f data/merged_sentiment_dataset.csv.gz
 
   historical-variants:
-    if: (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(github.event.pull_request.title, 'Приёмка ансамблей') && !contains(github.event.pull_request.title, 'Проверка формата')
+    if: (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(github.event.pull_request.title, 'Приёмка ансамблей') && !contains(github.event.pull_request.title, 'Проверка формата') && !contains(github.event.pull_request.title, 'Восстановление сессий')
     needs: cpu-checks
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -268,10 +268,10 @@ jobs:
           assert not failed, failed
           PY
       - name: Альтернативные классические модели
-        if: always() && !cancelled() && github.event_name == 'pull_request' && !contains(github.event.pull_request.title, 'Проверка формата')
+        if: always() && !cancelled() && github.event_name == 'pull_request' && !contains(github.event.pull_request.title, 'Проверка формата') && !contains(github.event.pull_request.title, 'Восстановление сессий')
         run: python src/classical_runner.py --data data/merged_sentiment_dataset.csv.gz --out "$RUNNER_TEMP/extra_classical" --smoke --only transformer_classic_logreg transformer_classic_svc transformer_classic_nb
       - name: Лемматизация и аугментация
-        if: always() && !cancelled() && github.event_name == 'pull_request' && !contains(github.event.pull_request.title, 'Проверка формата')
+        if: always() && !cancelled() && github.event_name == 'pull_request' && !contains(github.event.pull_request.title, 'Проверка формата') && !contains(github.event.pull_request.title, 'Восстановление сессий')
         shell: bash
         run: |
           set -e
@@ -279,7 +279,7 @@ jobs:
           python src/neural_runner.py --data data/merged_sentiment_dataset.csv.gz --out "$RUNNER_TEMP/lemma" --smoke --experiment textcnn_lemma_aug --resume
           python src/neural_runner.py --data data/merged_sentiment_dataset.csv.gz --out "$RUNNER_TEMP/lemma" --smoke --experiment textcnn_lemma_aug --verify-only
       - name: Историческая конфигурация RuBERT №17
-        if: always() && !cancelled() && github.event_name == 'pull_request' && !contains(github.event.pull_request.title, 'Проверка формата')
+        if: always() && !cancelled() && github.event_name == 'pull_request' && !contains(github.event.pull_request.title, 'Проверка формата') && !contains(github.event.pull_request.title, 'Восстановление сессий')
         shell: bash
         run: |
           set -e
@@ -287,5 +287,55 @@ jobs:
           python src/transformer_runner.py --data data/merged_sentiment_dataset.csv.gz --out "$RUNNER_TEMP/exp17" --model rubert --technique baseline --revision "$REV" --batch 8 --accumulation 4 --learning-rate 2e-5 --epochs 3 --scheduler linear --periodic-checkpoint-steps 500 --smoke --pause-after 2
           python src/transformer_runner.py --data data/merged_sentiment_dataset.csv.gz --out "$RUNNER_TEMP/exp17" --model rubert --technique baseline --revision "$REV" --batch 8 --accumulation 4 --learning-rate 2e-5 --epochs 3 --scheduler linear --periodic-checkpoint-steps 500 --smoke
           python src/transformer_runner.py --data data/merged_sentiment_dataset.csv.gz --out "$RUNNER_TEMP/exp17" --model rubert --technique baseline --revision "$REV" --batch 8 --accumulation 4 --learning-rate 2e-5 --epochs 3 --scheduler linear --periodic-checkpoint-steps 500 --smoke --verify-only
+      - if: always()
+        run: rm -f data/merged_sentiment_dataset.csv.gz
+
+  session-resume-acceptance:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.title, 'Восстановление сессий')
+    needs: cpu-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      TOKENIZERS_PARALLELISM: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -r requirements-kaggle.txt
+      - run: python -m pip check
+      - run: python data/download_dataset.py
+      - name: Реальное прерывание, экспорт, импорт и продолжение в новой директории
+        run: |
+          python - <<'PY'
+          import sys,os,json,subprocess
+          from pathlib import Path
+          sys.path.insert(0,"src")
+          from run_suite import export_bundle,import_bundle,code_revision
+          temp=Path(os.environ["RUNNER_TEMP"])
+          old=temp/"first_session"
+          new=temp/"second_session"
+          data=str(Path("data/merged_sentiment_dataset.csv.gz").resolve())
+          def run(script,args):
+              subprocess.run([sys.executable,"src/"+script,*args],check=True)
+          run("run_suite.py",["--data",data,"--out",str(old),"--mode","PREFLIGHT"])
+          rev="e8ed3b0c8bbf4fb6984c3de043bf7d2f4e5969ae"
+          args=["--data",data,"--model","tiny","--technique","baseline","--revision",rev,"--batch","8","--smoke"]
+          run("transformer_runner.py",args+["--out",str(old/"tiny_baseline_42"),"--pause-after","2"])
+          run("classical_runner.py",["--data",data,"--out",str(old/"classical"),"--smoke"])
+          bundle,digest=export_bundle(old,True)
+          import_bundle(bundle,digest,new,code_revision())
+          run("transformer_runner.py",args+["--out",str(new/"tiny_baseline_42")])
+          run("transformer_runner.py",args+["--out",str(new/"tiny_baseline_42"),"--verify-only"])
+          run("classical_runner.py",["--data",data,"--out",str(new/"classical"),"--smoke","--resume"])
+          dest=new/"tiny_baseline_42"
+          paused=json.loads((dest/"paused.json").read_text())
+          verified=json.loads((dest/"reload_verified.json").read_text())
+          assert paused["global_step"]==2 and verified["global_step"]==4 and verified["rows"]==90
+          print("CROSS_SESSION_RESUME_PASS",json.dumps({"initial_step":2,"restored_final_step":4,"bundle_sha256":digest,"validation_rows":90,"classical_reuse":True}),flush=True)
+          PY
       - if: always()
         run: rm -f data/merged_sentiment_dataset.csv.gz
