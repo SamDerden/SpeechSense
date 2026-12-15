@@ -194,7 +194,7 @@ def main():
         export_bundle(root,a.private_resume_export)
         return
     if not a.data: raise ValueError("--data is required")
-    (root/"suite_complete.json").unlink(missing_ok=True)
+    if mode!="PREFLIGHT": (root/"suite_complete.json").unlink(missing_ok=True)
     src = Path(__file__).resolve().parent
     data = str(Path(a.data).resolve())
     parts = splits(data)
@@ -236,7 +236,7 @@ def main():
     def call(script, args):
         subprocess.run([sys.executable,str(src/script),*args],check=True)
     if mode in ("SMOKE","CLASSICAL","RESUME"):
-        task("classical",lambda:call("classical_runner.py",["--data",data,"--out",str(root/"classical"),"--smoke"]))
+        task("classical",lambda:call("classical_runner.py",["--data",data,"--out",str(root/"classical"),"--smoke"]+(["--resume"] if mode=="RESUME" else [])))
     if mode in ("SMOKE","NEURAL","RESUME"):
         from neural_runner import EXPERIMENTS
         import gzip
