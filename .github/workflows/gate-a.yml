@@ -23,7 +23,7 @@ jobs:
       - run: python -m pytest -q tests/test_core.py tests/test_hf_heads.py
 
   real-baseline-smoke:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(github.event.pull_request.title, 'Приёмка ансамблей')
     needs: cpu-checks
     strategy:
       fail-fast: false
@@ -85,7 +85,7 @@ jobs:
         run: rm -f data/merged_sentiment_dataset.csv.gz
 
   historical-variants:
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    if: (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository) && !contains(github.event.pull_request.title, 'Приёмка ансамблей')
     needs: cpu-checks
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -153,5 +153,57 @@ jobs:
             python src/transformer_runner.py --data "$DATA" --out "$OUT/baseline" --model tiny --batch 8 --revision "$REV" --smoke --technique baseline --teacher-only
             run_variant distillation --technique distillation --teacher-logits "$OUT/baseline/teacher_logits.csv"
           fi
+      - if: always()
+        run: rm -f data/merged_sentiment_dataset.csv.gz
+
+  selection-acceptance:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.title, 'Приёмка ансамблей')
+    needs: cpu-checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      TOKENIZERS_PARALLELISM: 'false'
+      HF_HUB_DISABLE_TELEMETRY: '1'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -r requirements-kaggle.txt
+      - run: python -m pip check
+      - run: python data/download_dataset.py
+      - name: Полная ограниченная цепочка выбора
+        run: python src/run_suite.py --data data/merged_sentiment_dataset.csv.gz --out "$RUNNER_TEMP/selection-acceptance" --mode TRANSFORMERS_ADVANCED --selection-only --ci-ephemeral
+      - name: Проверка полноты сквозной цепочки
+        run: |
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path(os.environ["RUNNER_TEMP"])/"selection-acceptance"
+          s=json.loads((p/"suite_status.json").read_text())
+          required={"baseline_tiny","baseline_rubert","baseline_sentiment","baseline_xlmr","baseline_large","top3","top3_weighted","top3_augmented","top3_augmented_weighted","seed_ensemble","seed_ensemble_historical","distillation","thresholds","back_translation","contextual"}
+          assert required <= set(s), required-set(s)
+          assert all(x["status"]=="PASS" for x in s.values()), s
+          ranking=json.loads((p/"selection.json").read_text())
+          assert len(ranking["ranked"])==5 and len(set(ranking["top3"]))==3
+          assert all(s["augmented_weighted_"+m]["status"]=="PASS" for m in ranking["top3"])
+          assert json.loads((p/"suite_complete.json").read_text())["status"]=="PASS"
+          print("SELECTION_CHAIN_PASS", ranking)
+          PY
+      - name: Безопасная сводка вычислений
+        if: always()
+        run: |
+          python - <<'PY'
+          import json,os
+          from pathlib import Path
+          p=Path(os.environ["RUNNER_TEMP"])/"selection-acceptance"
+          for name in ("suite_status.json","selection.json","distillation_comparison.json","experiment_matrix.json","environment.json"):
+              if (p/name).exists():
+                  print(name)
+                  print((p/name).read_text())
+          PY
       - if: always()
         run: rm -f data/merged_sentiment_dataset.csv.gz
