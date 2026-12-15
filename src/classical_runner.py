@@ -3,6 +3,8 @@ import argparse
 import json
 from pathlib import Path
 import time
+import hashlib
+import importlib.metadata
 import joblib
 import pandas as pd
 import numpy as np
@@ -82,20 +84,77 @@ def optuna_model(train, smoke=False):
     return build(study.best_params), {'best_params':study.best_params,'cv_macro_f1':study.best_value,'trials':len(study.trials)}
 
 
-def run(train, val, out, smoke=False, only=None):
+def sha(path):
+    with Path(path).open("rb") as f: return hashlib.file_digest(f,"sha256").hexdigest()
+
+
+def atomic_json(path, value):
+    tmp=path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(value,indent=2,sort_keys=True))
+    tmp.replace(path)
+
+
+def experiment_config(train,val,smoke,name):
+    from dataset import EXPECTED_SHA
+    versions={k:importlib.metadata.version(k) for k in ("scikit-learn","numpy","pandas")}
+    if name.startswith("fasttext_"): versions["fasttext-wheel"]=importlib.metadata.version("fasttext-wheel")
+    def rows(frame):
+        return hashlib.sha256(json.dumps(list(zip(frame.row_id.tolist(),frame.sentiment.astype(int).tolist())),separators=(",",":")).encode()).hexdigest()
+    return {"name":name,"smoke":bool(smoke),"source_sha256":EXPECTED_SHA,"train_rows":len(train),"validation_rows":len(val),
+            "train_order_sha256":rows(train),"validation_order_sha256":rows(val),"runner_sha256":sha(__file__),"versions":versions}
+
+
+def prepare_experiment(dest,config,resume):
+    dest.mkdir(parents=True,exist_ok=True)
+    path=dest/"config.json"
+    if path.exists():
+        if json.loads(path.read_text())!=config: raise ValueError("Incompatible classical artifact: "+str(dest))
+        if not resume: raise ValueError("Existing experiment: use RESUME or new output directory")
+    else:
+        if any(dest.iterdir()): raise ValueError("Legacy or unverified artifact directory: "+str(dest))
+        atomic_json(path,config)
+    complete=dest/"complete.json"
+    if not complete.exists(): return False
+    info=json.loads(complete.read_text())
+    model_name="model.bin" if config["name"].startswith("fasttext_") else "model.joblib"
+    expected={model_name,"validation_predictions.csv","validation_metrics.json","config.json"}
+    if set(info.get("checksums",{}))!=expected: raise ValueError("Incomplete classical manifest")
+    for name,digest in info["checksums"].items():
+        if not (dest/name).is_file() or sha(dest/name)!=digest: raise ValueError("Damaged classical artifact: "+name)
+    return True
+
+
+def verify_predictions(dest,val,prob):
+    pred=pd.read_csv(dest/"validation_predictions.csv")
+    if pred.row_id.tolist()!=val.row_id.tolist() or pred.label.tolist()!=val.sentiment.tolist():
+        raise ValueError("Incompatible classical validation rows")
+    np.testing.assert_allclose(prob,pred[["p0","p1","p2"]].to_numpy(),atol=1e-8,rtol=1e-6)
+
+
+def finalize_experiment(dest,model_name):
+    atomic_json(dest/"complete.json",{"checksums":{name:sha(dest/name) for name in (model_name,"validation_predictions.csv","validation_metrics.json","config.json")}})
+
+
+def run(train, val, out, smoke=False, only=None, resume=False):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     candidates = models()
-    search=None
     if only is None or 'optuna' in only:
-        optimized, search = optuna_model(train, smoke)
-        candidates['optuna'] = optimized
+        candidates['optuna'] = None
     if only is not None:
         if set(only)-set(candidates): raise ValueError('Unknown classical experiment selection')
         candidates={k:v for k,v in candidates.items() if k in only}
     for name, model in candidates.items():
         dest = out / name
-        dest.mkdir(exist_ok=True)
+        config=experiment_config(train,val,smoke,name)
+        if prepare_experiment(dest,config,resume):
+            restored=joblib.load(dest/'model.joblib')
+            prob=restored.predict_proba(val.text)[:,[list(restored.classes_).index(k) for k in (0,1,2)]]
+            verify_predictions(dest,val,prob)
+            print('CLASSICAL_REUSE_VERIFIED',name,flush=True)
+            continue
+        search=None
+        if name=='optuna': model,search=optuna_model(train,smoke)
         start = time.perf_counter()
         model.fit(train.text, train.sentiment)
         elapsed = time.perf_counter() - start
@@ -107,16 +166,18 @@ def run(train, val, out, smoke=False, only=None):
             metrics.update(search)
         metrics.update(train_seconds=elapsed, inference_seconds=latency, train_rows=len(train), validation_rows=len(val))
         pred = pd.DataFrame({'row_id':val.row_id.to_numpy(), 'label':val.sentiment.to_numpy(), 'prediction':prob.argmax(1), 'p0':prob[:,0], 'p1':prob[:,1], 'p2':prob[:,2]})
-        pred.to_csv(dest/'validation_predictions.csv', index=False)
-        joblib.dump(model, dest/'model.joblib')
+        pred.to_csv(dest/'validation_predictions.tmp',index=False)
+        (dest/'validation_predictions.tmp').replace(dest/'validation_predictions.csv')
+        joblib.dump(model,dest/'model.tmp')
+        (dest/'model.tmp').replace(dest/'model.joblib')
         restored = joblib.load(dest/'model.joblib')
-        import numpy as np
         np.testing.assert_allclose(model.predict_proba(val.text), restored.predict_proba(val.text), atol=1e-12)
-        (dest/'validation_metrics.json').write_text(json.dumps(metrics, indent=2))
+        atomic_json(dest/'validation_metrics.json',metrics)
+        finalize_experiment(dest,'model.joblib')
         print(name, metrics['macro_f1'], flush=True)
 
 
-def run_fasttext(train,val,out,smoke=False):
+def run_fasttext(train,val,out,smoke=False,resume=False):
     import fasttext
     from tempfile import TemporaryDirectory
     configs={"fasttext_unigram":dict(wordNgrams=1,minn=0,maxn=0),"fasttext_bigram":dict(wordNgrams=2,minn=0,maxn=0),"fasttext_bigram_char":dict(wordNgrams=2,minn=3,maxn=5)}
@@ -125,12 +186,9 @@ def run_fasttext(train,val,out,smoke=False):
         path.write_text("\n".join(f"__label__{int(y)} {t}" for t,y in zip(train.text,train.sentiment))+"\n",encoding="utf-8")
         for name,extra in configs.items():
             dest=Path(out)/name
-            dest.mkdir(parents=True,exist_ok=True)
+            config=experiment_config(train,val,smoke,name)
+            complete=prepare_experiment(dest,config,resume)
             params=dict(epoch=2 if smoke else 10,lr=.5,dim=100,loss="softmax",thread=1 if smoke else 4,verbose=0,**extra)
-            # fastText's default seed is fixed; single-thread smoke avoids thread scheduling variation.
-            start=time.perf_counter()
-            model=fasttext.train_supervised(str(path),**params)
-            elapsed=time.perf_counter()-start
             def probabilities(m):
                 labels,values=m.predict(val.text.tolist(),k=3)
                 p=np.zeros((len(val),3),dtype=float)
@@ -138,6 +196,14 @@ def run_fasttext(train,val,out,smoke=False):
                     for l,v in zip(ls,ps): p[i,int(l.removeprefix("__label__"))]=v
                 if not np.isfinite(p).all() or (p<0).any() or not np.allclose(p.sum(1),1,atol=5e-5,rtol=0): raise ValueError("Invalid fastText probabilities")
                 return p/p.sum(1,keepdims=True)
+            if complete:
+                verify_predictions(dest,val,probabilities(fasttext.load_model(str(dest/'model.bin'))))
+                print('CLASSICAL_REUSE_VERIFIED',name,flush=True)
+                continue
+            # fastText's default seed is fixed; single-thread smoke avoids thread scheduling variation.
+            start=time.perf_counter()
+            model=fasttext.train_supervised(str(path),**params)
+            elapsed=time.perf_counter()-start
             start=time.perf_counter()
             prob=probabilities(model)
             latency=time.perf_counter()-start
@@ -147,8 +213,10 @@ def run_fasttext(train,val,out,smoke=False):
             np.testing.assert_allclose(prob,probabilities(fasttext.load_model(str(dest/"model.bin"))),atol=1e-8)
             metrics=evaluate(val.sentiment.to_numpy(),prob)
             metrics.update(train_seconds=elapsed,inference_seconds=latency,train_rows=len(train),validation_rows=len(val),params=params)
-            pd.DataFrame({"row_id":val.row_id.values,"label":val.sentiment.values,"prediction":prob.argmax(1),"p0":prob[:,0],"p1":prob[:,1],"p2":prob[:,2]}).to_csv(dest/"validation_predictions.csv",index=False)
-            (dest/"validation_metrics.json").write_text(json.dumps(metrics,indent=2))
+            pd.DataFrame({"row_id":val.row_id.values,"label":val.sentiment.values,"prediction":prob.argmax(1),"p0":prob[:,0],"p1":prob[:,1],"p2":prob[:,2]}).to_csv(dest/"validation_predictions.tmp",index=False)
+            (dest/"validation_predictions.tmp").replace(dest/"validation_predictions.csv")
+            atomic_json(dest/"validation_metrics.json",metrics)
+            finalize_experiment(dest,"model.bin")
             print(name,metrics["macro_f1"],flush=True)
 
 
@@ -159,12 +227,13 @@ def main():
     p.add_argument('--out', required=True)
     p.add_argument('--smoke', action='store_true')
     p.add_argument('--only',nargs='+',help='Run only selected sklearn variants; fastText is not repeated')
+    p.add_argument('--resume',action='store_true',help='Verify and reuse completed models; restart only incomplete fits')
     a = p.parse_args()
     train, val, _ = splits(a.data)
     if a.smoke:
         train, val = sample(train, 300), sample(val, 90)
-    run(train, val, a.out, smoke=a.smoke,only=a.only)
-    if a.only is None: run_fasttext(train,val,a.out,smoke=a.smoke)
+    run(train, val, a.out, smoke=a.smoke,only=a.only,resume=a.resume)
+    if a.only is None: run_fasttext(train,val,a.out,smoke=a.smoke,resume=a.resume)
 
 
 if __name__ == '__main__':
