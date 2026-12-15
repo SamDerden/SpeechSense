@@ -44,7 +44,14 @@ def models():
     kw = dict(ngram_range=(1, 2), min_df=3, max_features=100000)
     word = TfidfVectorizer(ngram_range=(1, 2), min_df=3, max_features=50000)
     char = TfidfVectorizer(analyzer='char_wb', ngram_range=(3, 5), min_df=3, max_features=30000)
+    # Original transformer notebook, cell 13: alternate TF-IDF settings.
+    # Fit the vectorizer inside each pipeline, including each calibration fold.
+    def alternative_vector():
+        return TfidfVectorizer(max_features=15000,ngram_range=(1,2),min_df=5,max_df=.95,sublinear_tf=True)
     return {
+        'transformer_classic_logreg': Pipeline([('vector',alternative_vector()),('model',LogisticRegression(C=.1,max_iter=1000,class_weight='balanced'))]),
+        'transformer_classic_svc': CalibratedClassifierCV(Pipeline([('vector',alternative_vector()),('model',LinearSVC(C=.1,class_weight='balanced',max_iter=2000))]),cv=5),
+        'transformer_classic_nb': Pipeline([('vector',alternative_vector()),('model',MultinomialNB(alpha=1.0))]),
         'nbsvm': Pipeline([('vector', TfidfVectorizer(token_pattern=r"\S+",sublinear_tf=True,**kw)), ('model', NBSVM())]),
         'multinomial': Pipeline([('vector', CountVectorizer(**kw)), ('model', MultinomialNB())]),
         'bernoulli': Pipeline([('vector', CountVectorizer(binary=True, **kw)), ('model', BernoulliNB())]),
@@ -75,12 +82,17 @@ def optuna_model(train, smoke=False):
     return build(study.best_params), {'best_params':study.best_params,'cv_macro_f1':study.best_value,'trials':len(study.trials)}
 
 
-def run(train, val, out, smoke=False):
+def run(train, val, out, smoke=False, only=None):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
     candidates = models()
-    optimized, search = optuna_model(train, smoke)
-    candidates['optuna'] = optimized
+    search=None
+    if only is None or 'optuna' in only:
+        optimized, search = optuna_model(train, smoke)
+        candidates['optuna'] = optimized
+    if only is not None:
+        if set(only)-set(candidates): raise ValueError('Unknown classical experiment selection')
+        candidates={k:v for k,v in candidates.items() if k in only}
     for name, model in candidates.items():
         dest = out / name
         dest.mkdir(exist_ok=True)
@@ -146,12 +158,13 @@ def main():
     p.add_argument('--data', required=True)
     p.add_argument('--out', required=True)
     p.add_argument('--smoke', action='store_true')
+    p.add_argument('--only',nargs='+',help='Run only selected sklearn variants; fastText is not repeated')
     a = p.parse_args()
     train, val, _ = splits(a.data)
     if a.smoke:
         train, val = sample(train, 300), sample(val, 90)
-    run(train, val, a.out, smoke=a.smoke)
-    run_fasttext(train,val,a.out,smoke=a.smoke)
+    run(train, val, a.out, smoke=a.smoke,only=a.only)
+    if a.only is None: run_fasttext(train,val,a.out,smoke=a.smoke)
 
 
 if __name__ == '__main__':

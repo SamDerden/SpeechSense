@@ -32,3 +32,17 @@ BLOCKER-04: отсутствует сетевой доступ к пакетам
 BLOCKER-05/06/07/08/09/10/11/13: изменения HF в отдельной ветке, НЕ VERIFIED. Алгоритмы ансамбля/порогов проверены на классических предсказаниях, не на HF. Требуется реальный HF smoke, продолжение checkpoint и reload всех моделей. 
 BLOCKER-15/16: сервер и бот не реализованы в текущей итерации.
 GATE A: NOT READY. GATE B/C: NOT READY. Полное обучение не запускалось.
+
+
+## Обновление 16.12.2026
+
+Предыдущий отчёт выше сохранён как исторический срез, а не текущий статус.
+
+- CI 48871420021, SHA 7e225e8852c6f914dac0d8a093d065189ea62c21: 11/11 jobs PASS, 21 component tests. Все 5 baseline (300/90, 4 optimizer steps, reload). Исторические варианты multitask_length, active, curriculum_historical, differential; back_translation, contextual, augmented_weighted; distillation tiny→tiny. 14 нейросетевых вариантов с reload; 3 FastText supervised. OOD: 3064 уникальных synthetic, CV AP 0.9992784285401368, ROC AUC 0.9993089120520284; не оценка естественного OOD. 
+- PR 6 merged 755c13716e22281cd14dfc1d3f1b66098797da3a; tree 02ce726b0c2e3723b19fd1ad21ee9c82bbebd457 идентичен проверенному SHA 7e225e8. PR 3 merged fd2364cee86086c03dc3f037c92b352fdf64ca74. Main/product changes не пересекались с research files. CI 49653037029 запущен после слияния PR 6; результат на момент записи не подтверждён.
+- CI 48868146954: Docker builds, server, Prometheus, restart/stop PASS; живой Telegram polling и веса не проверены.
+- Локально повторно подтверждены 116681042 bytes, 224264x15, SHA256 архива и CSV, все row_id SHA V1. NFKC, casefold, ё→е, удаление пунктуации: Train/Validation 29 ключей (30 validation rows, 9 несовпадающих множеств меток); Train/Test 19 (19 test rows, 5 несовпадающих множеств меток). 2653 общих source+product groups, 3754 validation rows. В 17174 ограниченных сравнениях токенных триграмм внутри общих групп — одна пара Jaccard ≥ .8, метки совпадают; нет пропущенных групп по cap 1000. Поиск между разными product_id не исчерпывающий. Не меняем V1; оценка влияния на F1 и V2 требует контролируемого исследования.
+- В новой ветке подготовлена отдельная сквозная acceptance chain: все пять baseline, выбор Top-3 и teacher, weighted augmented members, два seed-набора, threshold policy, отдельный RuBERT №17 и preflight 10 notebooks. Это реализация, пока не доказательство прохождения. В CI временные checkpoints удаляются только после reload; реальные веса и аугментированные тексты не публикуются.
+- GATE A NOT READY: full selection chain, все исторические варианты (в т.ч. три neural FastText embeddings, lemma, OOF stacking, Kim top-5 checkpoint average), GPU Kaggle, перенос сессий, guarded full implementation и проверка notebooks остаются открыты. GATE B/C BLOCKED. Полное обучение не запускалось.
+
+Журналы: https://github.com/SamDerden/SpeechSense/actions/runs/48871420021 ; https://github.com/SamDerden/SpeechSense/actions/runs/48868146954 ; https://github.com/SamDerden/SpeechSense/actions/runs/49653037029 .

@@ -144,6 +144,9 @@ def main():
     p.add_argument("--augmentation-files",nargs=2)
     p.add_argument("--learning-rate",type=float,default=2e-5)
     p.add_argument("--accumulation",type=int,default=2)
+    p.add_argument("--scheduler",choices=["cosine","linear"],default="cosine")
+    p.add_argument("--periodic-checkpoint-steps",type=int,default=0)
+    p.add_argument("--max-length",type=int,default=128)
     p.add_argument("--export-teacher", action="store_true")
     p.add_argument("--teacher-only", action="store_true")
     p.add_argument("--verify-only", action="store_true")
@@ -155,6 +158,9 @@ def main():
     p.add_argument("--smoke", action="store_true")
     p.add_argument("--test", action="store_true", help="Only after model selection is frozen")
     args = p.parse_args()
+    if args.max_length<8 or args.batch<1 or args.accumulation<1 or args.epochs<1 or args.learning_rate<=0 or args.periodic_checkpoint_steps<0:
+        raise ValueError("Invalid training parameters")
+    started=time.perf_counter()
     from transformers import set_seed
     set_seed(args.seed)
     if args.test:
@@ -208,7 +214,7 @@ def main():
         if args.technique in ("back_translation","contextual","augmented_weighted"):
             fields["is_augmented"]=[str(x).startswith("aug:") for x in frame.row_id]
         ds = Dataset.from_dict(fields)
-        return ds.map(lambda b:tok(b["text"],truncation=True,max_length=128),batched=True,remove_columns=["text"])
+        return ds.map(lambda b:tok(b["text"],truncation=True,max_length=args.max_length),batched=True,remove_columns=["text"])
     if args.technique in ("back_translation","contextual","augmented_weighted"):
         from transformer_augmentation import augment
         cache = out / "augmentation.csv"
@@ -261,7 +267,7 @@ def main():
         label_names=["labels"],
         per_device_train_batch_size=args.batch,per_device_eval_batch_size=args.batch,
         gradient_accumulation_steps=args.accumulation,learning_rate=args.learning_rate,weight_decay=.01,
-        lr_scheduler_type="cosine",warmup_ratio=.1,fp16=torch.cuda.is_available(),
+        lr_scheduler_type=args.scheduler,warmup_ratio=.1,fp16=torch.cuda.is_available(),
         label_smoothing_factor=.1 if args.technique=="smoothing" else 0.,
         max_grad_norm=.5 if args.technique=="clipping" else 1.,
         remove_unused_columns=False,seed=args.seed,report_to=[],logging_steps=1 if args.smoke else 50)
@@ -287,6 +293,14 @@ def main():
         weights=weights,differential=args.technique=="differential",
         callbacks=[EarlyStoppingCallback(early_stopping_patience=2)])
     trainer.technique = args.technique
+    if args.periodic_checkpoint_steps:
+        from transformers import TrainerCallback
+        class PeriodicCheckpoint(TrainerCallback):
+            def on_step_end(self,training_args,state,control,**kwargs):
+                if state.global_step and state.global_step % args.periodic_checkpoint_steps == 0:
+                    control.should_save=True
+                return control
+        trainer.add_callback(PeriodicCheckpoint())
     if args.teacher_only or args.verify_only:
         if args.teacher_only:
             if args.technique != "baseline": raise ValueError("Only baseline teacher export is supported")
@@ -390,12 +404,17 @@ def main():
         pd.DataFrame({"row_id":train.row_id.values,"label":train.sentiment.values,"l0":logits[:,0],"l1":logits[:,1],"l2":logits[:,2]}).to_csv(out/"teacher_logits.csv",index=False)
     trainer.save_model(str(out/"best"))
     tok.save_pretrained(out/"best")
+    import psutil
+    resources={"session_seconds":time.perf_counter()-started,"parameter_count":sum(p.numel() for p in trainer.model.parameters()),"model_bytes":sum(p.stat().st_size for p in (out/"best").rglob("*") if p.is_file()),"rss_bytes":psutil.Process().memory_info().rss,"peak_cuda_allocated_bytes":torch.cuda.max_memory_allocated() if torch.cuda.is_available() else None}
+    (out/"resources.json").write_text(json.dumps(resources,indent=2))
     for name,frame,ds in [("validation",val,va)]+([("test",test,encode(test))] if args.test else []):
+        inference_start=time.perf_counter()
         result=trainer.predict(ds)
+        elapsed=time.perf_counter()-inference_start
         probs=torch.softmax(torch.tensor(result.predictions),dim=-1).numpy()
         pd.DataFrame({"row_id":frame.row_id.values,"label":frame.sentiment.values,
             "prediction":probs.argmax(1),"p0":probs[:,0],"p1":probs[:,1],"p2":probs[:,2]}).to_csv(out/f"{name}_predictions.csv",index=False)
-        (out/f"{name}_metrics.json").write_text(json.dumps({**result.metrics, **evaluate(frame.sentiment.values, probs)},indent=2))
+        (out/f"{name}_metrics.json").write_text(json.dumps({**result.metrics, **evaluate(frame.sentiment.values, probs),**resources,"inference_seconds":elapsed,"throughput_rows_per_second":len(frame)/max(elapsed,1e-9),"train_rows":len(train),"validation_rows":len(val)},indent=2))
     (out/"history.json").write_text(json.dumps(trainer.state.log_history,indent=2))
     tmp = out/"complete.tmp"
     tmp.write_text(json.dumps({"global_step":trainer.state.global_step,"validation_rows":len(val),"config_sha256":hashlib.sha256(manifest.read_bytes()).hexdigest()}))
