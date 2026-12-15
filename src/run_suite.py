@@ -11,6 +11,9 @@ import zipfile
 import platform
 import importlib.metadata
 import os
+import tempfile
+import stat
+from pathlib import PurePosixPath
 import numpy as np
 from classical_runner import sample
 from dataset import splits, verify_splits, EXPECTED_SHA
@@ -27,6 +30,138 @@ TECHNIQUES = ["weighted","differential","smoothing","clipping","custom_head","me
 BASELINE = {"tiny":(64,3e-5,3),"rubert":(16,2e-5,3),"sentiment":(16,2e-5,3),"xlmr":(16,2e-5,3),"large":(8,1e-5,2)}
 
 
+RESUME_FORMAT = 1
+PRIVATE_TEXT_FILES = {"augmentation.csv", "augmentation_effective.csv"}
+SAFE_RESULT_FILES = {
+    "manifest.json", "environment.json", "model_revisions.json", "suite_status.json", "suite_complete.json",
+    "experiment_matrix.json", "selection.json", "distillation_comparison.json",
+    "config.json", "complete.json", "paused.json", "reload_verified.json", "augmentation_usage.json",
+    "resources.json", "history.json", "decision_policy.json", "validation_metrics.json",
+    "validation_predictions.csv", "test_metrics.json", "test_predictions.csv", "effective_train_ids.csv",
+    "active_initial.csv", "active_selection.csv", "active_uncertainty.csv",
+    "curriculum_round1_ids.csv", "curriculum_round2_ids.csv", "teacher_logits.csv",
+    "train_oof_predictions.csv", "oof_manifest.json", "vocab.json", "augmentation.sha256",
+    "model.bin", "model.joblib", "best.pt", "checkpoint.pt",
+}
+MODEL_SUFFIXES = {".json", ".safetensors", ".pt", ".pth", ".bin", ".txt", ".model", ".sha256"}
+
+
+def file_sha(path):
+    with Path(path).open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def code_revision():
+    root=Path(__file__).resolve().parents[1]
+    revision=subprocess.check_output(["git","rev-parse","HEAD"],cwd=root,text=True).strip()
+    if subprocess.run(["git","diff","--quiet","HEAD","--","src","requirements-kaggle.txt"],cwd=root).returncode:
+        raise ValueError("Uncommitted experiment code: commit before export or resume")
+    return revision
+
+
+def allowed_bundle_file(rel, private):
+    path=PurePosixPath(rel)
+    if not rel or "\\" in rel or path.is_absolute() or any(x in ("", ".", "..") for x in rel.split("/")):
+        return False
+    if path.name in PRIVATE_TEXT_FILES:
+        return private
+    if path.name in SAFE_RESULT_FILES:
+        return True
+    if "best" in path.parts or any(x.startswith("checkpoint-") for x in path.parts):
+        return path.suffix in MODEL_SUFFIXES
+    return False
+
+
+def export_bundle(root, private=False):
+    """Private storage only. Non-resume exports exclude generated training text."""
+    root=Path(root).resolve()
+    manifest=json.loads((root/"manifest.json").read_text())
+    if manifest.get("source_sha256")!=EXPECTED_SHA or manifest.get("data_protocol")!="V1":
+        raise ValueError("Missing or incompatible suite manifest")
+    if manifest.get("ci_ephemeral"):
+        raise ValueError("Ephemeral CI results cannot be resumed or exported as models")
+    if not manifest.get("code_revision"):
+        raise ValueError("Legacy suite manifest lacks a pinned code revision")
+    if manifest["code_revision"]!=code_revision():
+        raise ValueError("Export requires the original experiment revision")
+    checksums={}
+    tmp=None
+    try:
+        with tempfile.NamedTemporaryFile(dir=root.parent,prefix=".speechsense-",suffix=".zip",delete=False) as handle:
+            tmp=Path(handle.name)
+        with zipfile.ZipFile(tmp,"w",compression=zipfile.ZIP_STORED) as z:
+            for f in sorted(root.rglob("*")):
+                if not f.is_file() or f.is_symlink(): continue
+                rel=f.relative_to(root).as_posix()
+                if not allowed_bundle_file(rel,private): continue
+                checksums[rel]=file_sha(f)
+                z.write(f,rel)
+            if "manifest.json" not in checksums: raise ValueError("Suite manifest was not exported")
+            z.writestr("export_checksums.json",json.dumps(checksums,sort_keys=True,indent=2))
+            z.writestr("resume_bundle.json",json.dumps({"format_version":RESUME_FORMAT,"private_resume":private,"source_sha256":EXPECTED_SHA,"data_protocol":"V1","code_revision":manifest["code_revision"]},sort_keys=True))
+        digest=file_sha(tmp)
+        target=root.parent/(root.name+("_private_resume_" if private else "_export_")+digest[:12]+".zip")
+        if target.exists():
+            if file_sha(target)!=digest: raise ValueError("Export name collision")
+            tmp.unlink()
+        else:
+            tmp.replace(target)
+        print("Export:",target,"SHA-256:",digest,flush=True)
+        return target,digest
+    finally:
+        if tmp is not None: tmp.unlink(missing_ok=True)
+
+
+def import_bundle(bundle, expected_sha, root, expected_revision):
+    """Only import an owner's trusted private bundle, never arbitrary pickles."""
+    bundle,root=Path(bundle).resolve(),Path(root).resolve()
+    if not expected_sha or len(expected_sha)!=64 or file_sha(bundle)!=expected_sha.lower():
+        raise ValueError("Trusted resume bundle SHA-256 mismatch")
+    if root.exists() and (not root.is_dir() or any(root.iterdir())):
+        raise ValueError("Resume destination must be empty")
+    root.parent.mkdir(parents=True,exist_ok=True)
+    metadata_files={"resume_bundle.json","export_checksums.json"}
+    with zipfile.ZipFile(bundle) as z:
+        entries=z.infolist()
+        names=[i.filename for i in entries]
+        if len(entries)>100000 or len(names)!=len(set(names)) or not metadata_files.issubset(names):
+            raise ValueError("Invalid bundle index")
+        for i in entries:
+            if i.is_dir() or stat.S_ISLNK(i.external_attr>>16):
+                raise ValueError("Unsafe bundle entry")
+            if i.filename not in metadata_files and not allowed_bundle_file(i.filename,True):
+                raise ValueError("Unsafe or unexpected bundle path")
+        if any(z.getinfo(n).file_size>20*1024**2 for n in metadata_files):
+            raise ValueError("Oversized bundle index")
+        info=json.loads(z.read("resume_bundle.json"))
+        if info!={"format_version":RESUME_FORMAT,"private_resume":True,"source_sha256":EXPECTED_SHA,"data_protocol":"V1","code_revision":expected_revision}:
+            raise ValueError("Incompatible or non-private resume bundle")
+        hashes=json.loads(z.read("export_checksums.json"))
+        if not isinstance(hashes,dict) or set(hashes)!=set(names)-metadata_files or "manifest.json" not in hashes:
+            raise ValueError("Incomplete bundle checksums")
+        if sum(i.file_size for i in entries)>shutil.disk_usage(root.parent).free-512*1024**2:
+            raise ValueError("Insufficient disk space for verified resume bundle")
+        with tempfile.TemporaryDirectory(dir=root.parent,prefix=".speechsense-import-") as work:
+            stage=Path(work)/"payload"
+            stage.mkdir()
+            for name,digest in hashes.items():
+                target=stage/name
+                if not target.resolve().is_relative_to(stage): raise ValueError("Bundle path escapes destination")
+                target.parent.mkdir(parents=True,exist_ok=True)
+                h=hashlib.sha256()
+                with z.open(name) as src,target.open("xb") as dst:
+                    while chunk:=src.read(1024*1024):
+                        h.update(chunk)
+                        dst.write(chunk)
+                if h.hexdigest()!=digest: raise ValueError("Artifact checksum mismatch: "+name)
+            manifest=json.loads((stage/"manifest.json").read_text())
+            if manifest.get("source_sha256")!=EXPECTED_SHA or manifest.get("data_protocol")!="V1" or manifest.get("code_revision")!=expected_revision or manifest.get("ci_ephemeral"):
+                raise ValueError("Incompatible imported suite manifest")
+            if root.exists(): root.rmdir()
+            stage.replace(root)
+    print("Private bundle restored:",root,flush=True)
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--data")
@@ -34,6 +169,8 @@ def main():
     p.add_argument("--mode",choices=["PREFLIGHT","SMOKE","CLASSICAL","NEURAL","TRANSFORMERS_BASELINE","TRANSFORMERS_ADVANCED","RESUME","EXPORT","FULL","FINAL_EVALUATION"],default="PREFLIGHT")
     p.add_argument("--download-embeddings",action="store_true",help="Allow downloading original pretrained vector files")
     p.add_argument("--private-resume-export",action="store_true",help="Private bundle includes generated training text; never publish")
+    p.add_argument("--resume-bundle",help="Trusted private bundle from an earlier session")
+    p.add_argument("--resume-sha256",help="Trusted SHA-256 from the earlier session export")
     p.add_argument("--selection-only",action="store_true",help="Bounded acceptance of selection, both seed ensembles, distillation and augmented Top-3")
     p.add_argument("--ci-ephemeral",action="store_true",help="Retain metrics, discard verified checkpoints only within RUNNER_TEMP")
     p.add_argument("--smoke",action="store_true",help="Compatibility alias for SMOKE")
@@ -46,33 +183,22 @@ def main():
         if os.environ.get("GITHUB_ACTIONS")!="true" or not temp or root==Path(temp).resolve() or not root.is_relative_to(Path(temp).resolve()):
             raise PermissionError("Ephemeral cleanup is restricted to a dedicated GitHub Actions temp directory")
         if root.exists() and any(root.iterdir()): raise ValueError("Ephemeral acceptance requires a fresh directory")
+    if bool(a.resume_bundle)!=bool(a.resume_sha256) or (a.resume_bundle and mode!="RESUME"):
+        raise ValueError("Bundle and trusted digest are required together, only in RESUME")
+    if a.private_resume_export and mode!="EXPORT": raise ValueError("Private export flag requires EXPORT")
+    if a.resume_bundle: import_bundle(a.resume_bundle,a.resume_sha256,root,code_revision())
     root.mkdir(parents=True,exist_ok=True)
     if mode in ("FULL","FINAL_EVALUATION"):
         raise PermissionError("GATE A/B approval and final protocol required; full mode not accepted yet")
     if mode=="EXPORT":
-        target=root.parent/(root.name+("_private_resume.zip" if a.private_resume_export else "_export.zip"))
-        exclude={"train.csv","validation.csv","test.csv","ft_train.txt"}
-        if not a.private_resume_export:
-            exclude.update({"augmentation.csv","augmentation_effective.csv"})
-        checksums={}
-        with zipfile.ZipFile(target.with_suffix(".tmp"),"w",compression=zipfile.ZIP_STORED) as z:
-            for f in sorted(root.rglob("*")):
-                if not f.is_file() or f.is_symlink() or f.name in exclude: continue
-                if f.suffix not in {".json",".csv",".safetensors",".pt",".pth",".bin",".joblib",".txt",".model",".sha256"}: continue
-                if "checkpoint-" in str(f) or "best" in f.parts or f.name in {"model.bin","model.joblib","best.pt","checkpoint.pt"} or f.suffix in {".json",".csv",".sha256"}:
-                    rel=str(f.relative_to(root))
-                    with f.open("rb") as stream: checksums[rel]=hashlib.file_digest(stream,"sha256").hexdigest()
-                    z.write(f,rel)
-            z.writestr("export_checksums.json",json.dumps(checksums,indent=2))
-        target.with_suffix(".tmp").replace(target)
-        print("Export:",target)
+        export_bundle(root,a.private_resume_export)
         return
     if not a.data: raise ValueError("--data is required")
-    (root/"suite_complete.json").unlink(missing_ok=True)
+    if mode!="PREFLIGHT": (root/"suite_complete.json").unlink(missing_ok=True)
     src = Path(__file__).resolve().parent
     data = str(Path(a.data).resolve())
     parts = splits(data)
-    manifest = {"source_sha256":EXPECTED_SHA,"splits":verify_splits(parts),"mode":mode,"data_protocol":"V1","experiment_kind":"Smoke","selection_only":a.selection_only,"ci_ephemeral":a.ci_ephemeral}
+    manifest = {"source_sha256":EXPECTED_SHA,"splits":verify_splits(parts),"mode":mode,"data_protocol":"V1","experiment_kind":"Smoke","selection_only":a.selection_only,"ci_ephemeral":a.ci_ephemeral,"code_revision":code_revision()}
     env={"python":platform.python_version(),"platform":platform.platform(),"disk_free":shutil.disk_usage(root).free}
     import psutil, torch
     env.update(ram_bytes=psutil.virtual_memory().total,available_ram_bytes=psutil.virtual_memory().available,cuda=torch.version.cuda,gpus=[{"name":torch.cuda.get_device_name(i),"vram_bytes":torch.cuda.get_device_properties(i).total_memory} for i in range(torch.cuda.device_count())])
@@ -87,9 +213,11 @@ def main():
     manifest_path=root/"manifest.json"
     if manifest_path.exists():
         old=json.loads(manifest_path.read_text())
-        for k in ("source_sha256","splits","smoke_train_ids","smoke_validation_ids","data_protocol","experiment_kind"):
+        for k in ("source_sha256","splits","smoke_train_ids","smoke_validation_ids","data_protocol","experiment_kind","code_revision"):
             if old.get(k)!=manifest.get(k): raise ValueError("Incompatible suite manifest: "+k)
-    manifest_path.write_text(json.dumps(manifest,indent=2))
+    tmp=manifest_path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(manifest,indent=2))
+    tmp.replace(manifest_path)
     if mode=="PREFLIGHT":
         print(json.dumps(manifest["splits"],indent=2))
         return
@@ -108,7 +236,7 @@ def main():
     def call(script, args):
         subprocess.run([sys.executable,str(src/script),*args],check=True)
     if mode in ("SMOKE","CLASSICAL","RESUME"):
-        task("classical",lambda:call("classical_runner.py",["--data",data,"--out",str(root/"classical"),"--smoke"]))
+        task("classical",lambda:call("classical_runner.py",["--data",data,"--out",str(root/"classical"),"--smoke"]+(["--resume"] if mode=="RESUME" else [])))
     if mode in ("SMOKE","NEURAL","RESUME"):
         from neural_runner import EXPERIMENTS
         import gzip
