@@ -89,3 +89,59 @@ def test_prometheus_metrics():
         assert 'speechsense_model_ready{kind="audio"} 1.0' in metrics
         assert 'speechsense_active_requests 0.0' in metrics
         assert 'Спасибо' not in metrics and 'off topic' not in metrics
+
+
+def test_policy_zero_mass_fallback():
+    from server.app import policy
+    assert policy((.6,.4,0.),(.7,.5,0.))[0]==0
+    assert policy((.4,.5,.1),(.3,.6,.3))[0]==0
+
+
+def test_trusted_model_manifest(tmp_path):
+    import json,hashlib,pytest
+    from server.app import verify_model_manifest
+    (tmp_path/"config.json").write_text("{}")
+    (tmp_path/"model.safetensors").write_bytes(b"fixture, not a trained model")
+    files={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in tmp_path.iterdir()}
+    manifest={"format":"hf","model_version":"test","label_mapping":{"0":"neutral","1":"positive","2":"negative"},"decision_policy":{"thresholds":[.3,.6,.3]},"files":files}
+    path=tmp_path/"manifest.json"
+    path.write_text(json.dumps(manifest))
+    sha=hashlib.sha256(path.read_bytes()).hexdigest()
+    assert verify_model_manifest(tmp_path,sha,"test")==(.3,.6,.3)
+    with pytest.raises(ValueError,match="checksum"):
+        verify_model_manifest(tmp_path,"0"*64,"test")
+    with pytest.raises(ValueError,match="Incompatible"):
+        verify_model_manifest(tmp_path,sha,"another-version")
+    (tmp_path/"model.safetensors").write_bytes(b"changed")
+    with pytest.raises(ValueError,match="checksum"):
+        verify_model_manifest(tmp_path,sha,"test")
+
+
+def test_actual_ffmpeg_decode_and_duration(tmp_path):
+    import wave,shutil,pytest
+    from server.app import decode_audio
+    if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
+        pytest.fail("FFmpeg/FFprobe required for audio safety integration test")
+    original=tmp_path/"input.wav"
+    with wave.open(str(original),"wb") as f:
+        f.setnchannels(2)
+        f.setsampwidth(2)
+        f.setframerate(8000)
+        f.writeframes(b"\x00\x00\x00\x00"*8000)
+    target=tmp_path/"output.wav"
+    decode_audio(original,target,max_seconds=2)
+    with wave.open(str(target),"rb") as f:
+        assert f.getframerate()==16000 and f.getnchannels()==1
+        assert .99<=f.getnframes()/f.getframerate()<=1.01
+    with pytest.raises(ValueError,match="duration"):
+        decode_audio(original,target,max_seconds=.5)
+    bad=tmp_path/"bad.ogg"
+    bad.write_bytes(b"OggS"+"x".encode()*32)
+    with pytest.raises(Exception):
+        decode_audio(bad,target)
+
+
+def test_request_content_length_limit():
+    with TestClient(create_app(runtime())) as c:
+        r=c.post("/v1/predict/text",json={"text":"x"*70000})
+        assert r.status_code==413 and r.json()["status"]=="invalid_input"
