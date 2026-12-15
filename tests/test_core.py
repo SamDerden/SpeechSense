@@ -75,3 +75,31 @@ def test_float32_probabilities_are_normalized_after_validation():
     assert np.isfinite(result['log_loss'])
     with pytest.raises(ValueError,match='probabilities'):
         evaluate([0],[[.4,.5,.2]])
+
+
+def test_residual_overlap_audit():
+    from dataset import audit_residual_overlap
+    def frame(rows):
+        return pd.DataFrame(rows,columns=["row_id","text","sentiment","source_dataset","product_id"])
+    parts=(frame([(1,"Очень хороший товар, мне понравился!",1,"A","x"),(2,"Другой товар совсем не понравился",2,"B","y")]),
+           frame([(3,"Очень хороший товар мне понравился",1,"A","x"),(4,"Совершенно иной отзыв здесь",0,"C","y")]),
+           frame([(5,"Отдельный контрольный текст",0,"D","z")]))
+    result=audit_residual_overlap(parts)["comparisons"][0]
+    assert result["normalized_keys"]==1
+    assert result["shared_product_ids"]==2
+    assert result["shared_source_product_groups"]==1
+    assert result["within_product_pairs_compared"]==1
+    assert result["near_duplicate_pairs_jaccard_ge_0_8"]==1
+    assert result["keys_with_label_disagreement"]==0
+
+
+def test_alternative_classical_protocol():
+    from classical_runner import models
+    candidates=models()
+    for name in ("transformer_classic_logreg","transformer_classic_nb"):
+        vec=candidates[name].named_steps["vector"]
+        assert vec.max_features==15000 and vec.min_df==5 and vec.max_df==.95
+        assert vec.sublinear_tf and vec.ngram_range==(1,2)
+    svc=candidates["transformer_classic_svc"]
+    assert svc.estimator.named_steps["vector"].max_features==15000
+    assert svc.cv==5
