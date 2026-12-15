@@ -64,3 +64,14 @@ def test_row_alignment_rejects_missing(tmp_path):
         load_predictions([a,b])
     with pytest.raises(ValueError, match='expected rows'):
         load_predictions([b],frame)
+
+
+def test_float32_probabilities_are_normalized_after_validation():
+    import warnings
+    p = np.array([[.4,.5,.1],[.2,.7,.1],[.1,.1,.8]], dtype=np.float32)
+    with warnings.catch_warnings():
+        warnings.filterwarnings('error', message='The y_prob values do not sum to one.*')
+        result = evaluate([0,1,2],p)
+    assert np.isfinite(result['log_loss'])
+    with pytest.raises(ValueError,match='probabilities'):
+        evaluate([0],[[.4,.5,.2]])

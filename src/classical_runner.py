@@ -5,6 +5,9 @@ from pathlib import Path
 import time
 import joblib
 import pandas as pd
+import numpy as np
+from sklearn.base import BaseEstimator, ClassifierMixin
+from sklearn.multiclass import OneVsRestClassifier
 from sklearn.feature_extraction.text import CountVectorizer, TfidfVectorizer
 from sklearn.naive_bayes import MultinomialNB, BernoulliNB, ComplementNB
 from sklearn.linear_model import LogisticRegression
@@ -15,11 +18,34 @@ from sklearn.model_selection import train_test_split
 from evaluation import evaluate
 
 
+class NBSVM(ClassifierMixin, BaseEstimator):
+    """Historical positive-vs-rest log-count ratio plus multiclass OvR."""
+    def __init__(self, C=1., alpha=1., max_iter=3000):
+        self.C, self.alpha, self.max_iter = C, alpha, max_iter
+
+    def fit(self, X, y):
+        y = np.asarray(y)
+        p = np.asarray(X[y==1].sum(axis=0)).ravel()+self.alpha
+        q = np.asarray(X[y!=1].sum(axis=0)).ravel()+self.alpha
+        self.r_ = np.log((p/p.sum())/(q/q.sum()))
+        self.clf_ = OneVsRestClassifier(LogisticRegression(C=self.C,max_iter=self.max_iter,solver="liblinear",dual=True,random_state=42))
+        self.clf_.fit(X.multiply(self.r_),y)
+        self.classes_ = self.clf_.classes_
+        return self
+
+    def predict(self,X):
+        return self.clf_.predict(X.multiply(self.r_))
+
+    def predict_proba(self,X):
+        return self.clf_.predict_proba(X.multiply(self.r_))
+
+
 def models():
     kw = dict(ngram_range=(1, 2), min_df=3, max_features=100000)
     word = TfidfVectorizer(ngram_range=(1, 2), min_df=3, max_features=50000)
     char = TfidfVectorizer(analyzer='char_wb', ngram_range=(3, 5), min_df=3, max_features=30000)
     return {
+        'nbsvm': Pipeline([('vector', TfidfVectorizer(token_pattern=r"\S+",sublinear_tf=True,**kw)), ('model', NBSVM())]),
         'multinomial': Pipeline([('vector', CountVectorizer(**kw)), ('model', MultinomialNB())]),
         'bernoulli': Pipeline([('vector', CountVectorizer(binary=True, **kw)), ('model', BernoulliNB())]),
         'complement': Pipeline([('vector', TfidfVectorizer(**kw)), ('model', ComplementNB())]),
@@ -33,10 +59,29 @@ def sample(frame, size):
     return train_test_split(frame, train_size=size, random_state=42, stratify=frame.sentiment)[0]
 
 
-def run(train, val, out):
+def optuna_model(train, smoke=False):
+    """Historical TPE search. Explicit OvR preserves multiclass liblinear on sklearn 1.8."""
+    import optuna
+    from sklearn.multiclass import OneVsRestClassifier
+    from sklearn.model_selection import StratifiedKFold, cross_val_score
+    subset = train if len(train) <= 30000 else train_test_split(train, train_size=30000, stratify=train.sentiment, random_state=42)[0]
+    def build(params):
+        return Pipeline([('vector', TfidfVectorizer(token_pattern=r'\S+', ngram_range=(1,params['ngram_max']), min_df=params['min_df'], sublinear_tf=params['sublinear_tf'], max_features=100000)), ('model', OneVsRestClassifier(LogisticRegression(C=params['C'], penalty=params['penalty'], solver='liblinear', class_weight=params['class_weight'], max_iter=1000, random_state=42)))])
+    def objective(trial):
+        params = dict(C=trial.suggest_float('C',1e-2,1e1,log=True), penalty=trial.suggest_categorical('penalty',['l1','l2']), sublinear_tf=trial.suggest_categorical('sublinear_tf',[True,False]), ngram_max=trial.suggest_int('ngram_max',1,2), min_df=trial.suggest_int('min_df',3,10), class_weight=trial.suggest_categorical('class_weight',[None,'balanced']))
+        return cross_val_score(build(params), subset.text, subset.sentiment, cv=StratifiedKFold(n_splits=3,shuffle=True,random_state=42), scoring='f1_macro', n_jobs=1, error_score='raise').mean()
+    study = optuna.create_study(direction='maximize',sampler=optuna.samplers.TPESampler(seed=42))
+    study.optimize(objective,n_trials=2 if smoke else 15)
+    return build(study.best_params), {'best_params':study.best_params,'cv_macro_f1':study.best_value,'trials':len(study.trials)}
+
+
+def run(train, val, out, smoke=False):
     out = Path(out)
     out.mkdir(parents=True, exist_ok=True)
-    for name, model in models().items():
+    candidates = models()
+    optimized, search = optuna_model(train, smoke)
+    candidates['optuna'] = optimized
+    for name, model in candidates.items():
         dest = out / name
         dest.mkdir(exist_ok=True)
         start = time.perf_counter()
@@ -46,6 +91,8 @@ def run(train, val, out):
         prob = model.predict_proba(val.text)[:, [list(model.classes_).index(k) for k in (0, 1, 2)]]
         latency = time.perf_counter() - start
         metrics = evaluate(val.sentiment.to_numpy(), prob)
+        if name == 'optuna':
+            metrics.update(search)
         metrics.update(train_seconds=elapsed, inference_seconds=latency, train_rows=len(train), validation_rows=len(val))
         pred = pd.DataFrame({'row_id':val.row_id.to_numpy(), 'label':val.sentiment.to_numpy(), 'prediction':prob.argmax(1), 'p0':prob[:,0], 'p1':prob[:,1], 'p2':prob[:,2]})
         pred.to_csv(dest/'validation_predictions.csv', index=False)
@@ -55,6 +102,42 @@ def run(train, val, out):
         np.testing.assert_allclose(model.predict_proba(val.text), restored.predict_proba(val.text), atol=1e-12)
         (dest/'validation_metrics.json').write_text(json.dumps(metrics, indent=2))
         print(name, metrics['macro_f1'], flush=True)
+
+
+def run_fasttext(train,val,out,smoke=False):
+    import fasttext
+    from tempfile import TemporaryDirectory
+    configs={"fasttext_unigram":dict(wordNgrams=1,minn=0,maxn=0),"fasttext_bigram":dict(wordNgrams=2,minn=0,maxn=0),"fasttext_bigram_char":dict(wordNgrams=2,minn=3,maxn=5)}
+    with TemporaryDirectory(prefix="speechsense-ft-") as temp:
+        path=Path(temp)/"train.txt"
+        path.write_text("\n".join(f"__label__{int(y)} {t}" for t,y in zip(train.text,train.sentiment))+"\n",encoding="utf-8")
+        for name,extra in configs.items():
+            dest=Path(out)/name
+            dest.mkdir(parents=True,exist_ok=True)
+            params=dict(epoch=2 if smoke else 10,lr=.5,dim=100,loss="softmax",thread=1 if smoke else 4,verbose=0,**extra)
+            # fastText's default seed is fixed; single-thread smoke avoids thread scheduling variation.
+            start=time.perf_counter()
+            model=fasttext.train_supervised(str(path),**params)
+            elapsed=time.perf_counter()-start
+            def probabilities(m):
+                labels,values=m.predict(val.text.tolist(),k=3)
+                p=np.zeros((len(val),3),dtype=float)
+                for i,(ls,ps) in enumerate(zip(labels,values)):
+                    for l,v in zip(ls,ps): p[i,int(l.removeprefix("__label__"))]=v
+                if not np.isfinite(p).all() or (p<0).any() or not np.allclose(p.sum(1),1,atol=5e-5,rtol=0): raise ValueError("Invalid fastText probabilities")
+                return p/p.sum(1,keepdims=True)
+            start=time.perf_counter()
+            prob=probabilities(model)
+            latency=time.perf_counter()-start
+            tmp=dest/"model.tmp"
+            model.save_model(str(tmp))
+            tmp.replace(dest/"model.bin")
+            np.testing.assert_allclose(prob,probabilities(fasttext.load_model(str(dest/"model.bin"))),atol=1e-8)
+            metrics=evaluate(val.sentiment.to_numpy(),prob)
+            metrics.update(train_seconds=elapsed,inference_seconds=latency,train_rows=len(train),validation_rows=len(val),params=params)
+            pd.DataFrame({"row_id":val.row_id.values,"label":val.sentiment.values,"prediction":prob.argmax(1),"p0":prob[:,0],"p1":prob[:,1],"p2":prob[:,2]}).to_csv(dest/"validation_predictions.csv",index=False)
+            (dest/"validation_metrics.json").write_text(json.dumps(metrics,indent=2))
+            print(name,metrics["macro_f1"],flush=True)
 
 
 def main():
@@ -67,8 +150,11 @@ def main():
     train, val, _ = splits(a.data)
     if a.smoke:
         train, val = sample(train, 300), sample(val, 90)
-    run(train, val, a.out)
+    run(train, val, a.out, smoke=a.smoke)
+    run_fasttext(train,val,a.out,smoke=a.smoke)
 
 
 if __name__ == '__main__':
+    # Stable pickle import path for custom estimator, also in a fresh process.
+    from classical_runner import main
     main()
