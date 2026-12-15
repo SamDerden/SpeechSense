@@ -103,3 +103,55 @@ def test_alternative_classical_protocol():
     svc=candidates["transformer_classic_svc"]
     assert svc.estimator.named_steps["vector"].max_features==15000
     assert svc.cv==5
+
+
+def test_private_resume_bundle_roundtrip(tmp_path,monkeypatch):
+    import json
+    from run_suite import export_bundle,import_bundle,file_sha
+    from dataset import EXPECTED_SHA
+    monkeypatch.setattr("run_suite.code_revision",lambda:"a"*40)
+    root=tmp_path/"run"
+    root.mkdir()
+    manifest={"source_sha256":EXPECTED_SHA,"data_protocol":"V1","code_revision":"a"*40,"ci_ephemeral":False}
+    (root/"manifest.json").write_text(json.dumps(manifest))
+    model=root/"tiny"
+    (model/"checkpoint-2").mkdir(parents=True)
+    (model/"checkpoint-2"/"optimizer.pt").write_bytes(b"fixture")
+    (model/"augmentation.csv").write_text("private fixture")
+    (root/"merged_sentiment_dataset.csv.gz").write_bytes(b"never export")
+    (root/"user_messages.csv").write_text("never export")
+    public,public_sha=export_bundle(root,False)
+    import zipfile
+    with zipfile.ZipFile(public) as z:
+        assert "tiny/augmentation.csv" not in z.namelist()
+        assert "user_messages.csv" not in z.namelist()
+        assert "merged_sentiment_dataset.csv.gz" not in z.namelist()
+    with pytest.raises(ValueError,match="non-private"):
+        import_bundle(public,public_sha,tmp_path/"bad","a"*40)
+    private,digest=export_bundle(root,True)
+    with pytest.raises(ValueError,match="SHA-256"):
+        import_bundle(private,"0"*64,tmp_path/"bad","a"*40)
+    with pytest.raises(ValueError,match="Incompatible"):
+        import_bundle(private,digest,tmp_path/"bad","b"*40)
+    out=tmp_path/"restored"
+    import_bundle(private,digest,out,"a"*40)
+    assert (out/"tiny/checkpoint-2/optimizer.pt").read_bytes()==b"fixture"
+    assert (out/"tiny/augmentation.csv").read_text()=="private fixture"
+    assert not (out/"user_messages.csv").exists()
+    assert file_sha(out/"manifest.json")==file_sha(root/"manifest.json")
+    with pytest.raises(ValueError,match="empty"):
+        import_bundle(private,digest,out,"a"*40)
+
+
+def test_resume_bundle_rejects_path_traversal(tmp_path):
+    import json,zipfile
+    from run_suite import import_bundle,file_sha
+    from dataset import EXPECTED_SHA
+    bundle=tmp_path/"malicious.zip"
+    with zipfile.ZipFile(bundle,"w") as z:
+        z.writestr("resume_bundle.json",json.dumps({"format_version":1,"private_resume":True,"source_sha256":EXPECTED_SHA,"data_protocol":"V1","code_revision":"a"*40}))
+        z.writestr("export_checksums.json","{}")
+        z.writestr("../manifest.json","{}")
+    with pytest.raises(ValueError,match="Unsafe"):
+        import_bundle(bundle,file_sha(bundle),tmp_path/"output","a"*40)
+    assert not (tmp_path/"output").exists()
