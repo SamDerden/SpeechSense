@@ -9,7 +9,8 @@ services:
       SPEECHSENSE_OOD_PATH: /models/ood.pkl
       SPEECHSENSE_OOD_SHA256: ${SPEECHSENSE_OOD_SHA256:-}
       SPEECHSENSE_MODEL_VERSION: ${SPEECHSENSE_MODEL_VERSION:-}
-      SPEECHSENSE_THRESHOLDS: ${SPEECHSENSE_THRESHOLDS:-0,0,0}
+      SPEECHSENSE_MODEL_MANIFEST_SHA256: ${SPEECHSENSE_MODEL_MANIFEST_SHA256:-}
+      SPEECHSENSE_ASR_MANIFEST_SHA256: ${SPEECHSENSE_ASR_MANIFEST_SHA256:-}
     volumes:
       - ${SPEECHSENSE_MODELS_DIR:-./models}:/models:ro
     ports:
@@ -17,6 +18,9 @@ services:
     restart: unless-stopped
     init: true
     security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
   bot:
     profiles: ["bot"]
     build:
@@ -31,6 +35,9 @@ services:
     restart: "no"
     init: true
     security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: {max-size: "10m", max-file: "3"}
   prometheus:
     profiles: ["monitoring"]
     image: prom/prometheus:v3.2.1
