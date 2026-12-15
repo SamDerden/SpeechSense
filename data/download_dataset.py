@@ -7,6 +7,7 @@ import gdown
 TARGET = Path(__file__).resolve().parent / "merged_sentiment_dataset.csv.gz"
 URL = "https://drive.google.com/file/d/1ShejwvJSUKxZ6mYEuJkrtqjwS0BiLZy_/view?usp=drivesdk"
 EXPECTED_SIZE = 116681042
+EXPECTED_CSV_SHA = '278331311337853fc1291bbb97e95e3417ef080915d282c9529f7824a4e8a9c3'
 EXPECTED_SHA = 'a89b314c4591530cc8566524a793c66284ffefff2d1e3f8d7d7d1e30da2806ae'
 
 def verify(path):
@@ -15,6 +16,8 @@ def verify(path):
     with gzip.open(path, "rb") as f:
         payload_digest = hashlib.file_digest(f, "sha256").hexdigest()
     print("CSV SHA256:", payload_digest, flush=True)
+    if payload_digest!=EXPECTED_CSV_SHA:
+        raise ValueError("Uncompressed CSV SHA-256 mismatch")
     with path.open("rb") as f:
         digest = hashlib.file_digest(f, "sha256").hexdigest()
     print("Archive SHA256:", digest, flush=True)
