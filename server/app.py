@@ -6,6 +6,7 @@ from tempfile import TemporaryDirectory
 from typing import Callable, Literal, Sequence
 from uuid import uuid4
 import asyncio
+from contextvars import ContextVar
 import hashlib
 import logging
 import json
@@ -30,6 +31,7 @@ MAX_TEXT = 10000
 MAX_AUDIO = 20 * 1024 * 1024
 MAX_AUDIO_SECONDS = 600
 MAX_REQUEST_WAIT_SECONDS = 15
+request_started = ContextVar('speechsense_request_started',default=None)
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
 
@@ -179,6 +181,40 @@ def decode_audio(path, output, max_seconds=MAX_AUDIO_SECONDS):
     return output
 
 
+OOD_RULE_KEYS = {"min_tokens","min_avg_token_len","min_word_ratio","min_coverage",
+                 "max_latin_ratio","max_cyr_min","max_caps_ratio","max_punct_ratio",
+                 "min_confidence","max_entropy"}
+
+
+def validate_ood_rules(rules, vocabulary):
+    if not isinstance(rules,dict) or not OOD_RULE_KEYS.issubset(rules):
+        raise ValueError("Missing OOD rules from the evaluated cascade")
+    if any(not isinstance(rules[k],(int,float)) or not math.isfinite(rules[k]) or rules[k]<0 for k in OOD_RULE_KEYS):
+        raise ValueError("Invalid OOD rules")
+    if not isinstance(vocabulary,(set,frozenset,list,tuple)) or not vocabulary or not all(isinstance(w,str) for w in vocabulary):
+        raise ValueError("Invalid OOD vocabulary")
+    return dict(rules),frozenset(w.lower() for w in vocabulary)
+
+
+def ood_rule_reason(text,rules,vocabulary):
+    """The pre-classification rule layer of notebook 07; confidence/entropy are
+    not applied because the accepted cascade was evaluated without probabilities."""
+    raw=str(text).split()
+    tokens=re.findall(r"[a-zA-Zа-яёА-ЯЁ]+",str(text).lower())
+    if len(raw)<rules["min_tokens"]: return "too_short"
+    if len(tokens)<rules["min_tokens"]: return "too_few_word_tokens"
+    if sum(map(len,tokens))/len(tokens)<rules["min_avg_token_len"]: return "too_short_tokens"
+    if len(tokens)/len(raw)<rules["min_word_ratio"]: return "mostly_non_words"
+    cyr=sum(any("\u0400"<=c<="\u04ff" for c in t) for t in tokens)/len(tokens)
+    lat=sum(any("a"<=c<="z" for c in t) for t in tokens)/len(tokens)
+    if lat>rules["max_latin_ratio"] and cyr<rules["max_cyr_min"]: return "mostly_latin"
+    letters=[c for c in str(text) if c.isalpha()]
+    if letters and sum(c.isupper() for c in letters)/len(letters)>rules["max_caps_ratio"]: return "spam_caps"
+    if text and sum(not c.isalnum() and not c.isspace() for c in text)/len(text)>rules["max_punct_ratio"]: return "spam_punctuation"
+    if sum(t in vocabulary for t in tokens)/len(tokens)<rules["min_coverage"]: return "low_vocab_coverage"
+    return None
+
+
 def load_runtime():
     model_dir=os.environ.get('SPEECHSENSE_MODEL_DIR')
     ood_path=os.environ.get('SPEECHSENSE_OOD_PATH')
@@ -198,6 +234,7 @@ def load_runtime():
     vec,clf=artifact['vec_ood'],artifact['ood_clf']
     if list(clf.classes_)!=[0,1]:
         raise ValueError('Invalid OOD label order')
+    rules,vocabulary=validate_ood_rules(artifact.get('rules'),artifact.get('itos_set'))
     threshold=float(artifact['threshold'])
     if not 0<=threshold<=1:
         raise ValueError('Invalid OOD threshold')
@@ -222,7 +259,8 @@ def load_runtime():
         with torch.inference_mode():
             return model(**{k:v.to(device) for k,v in inputs.items()}).logits.float().softmax(-1)[0].cpu().tolist()
     def ood(text):
-        # ML stage of the historical cascade. Rule-stage validation remains a research task.
+        if ood_rule_reason(text,rules,vocabulary) is not None:
+            return True
         return float(clf.predict_proba(vec.transform([text]))[0,1])>threshold
     asr=None
     asr_dir=os.environ.get('SPEECHSENSE_ASR_DIR')
@@ -259,6 +297,7 @@ def create_app(runtime=None):
     length = Histogram("speechsense_text_length", "Input text length in characters", buckets=(10,50,100,200,500,1000,5000,10000), registry=registry)
     active = Gauge("speechsense_active_requests", "In-flight prediction requests", registry=registry)
     readiness = Gauge("speechsense_model_ready", "Model readiness", ["kind"], registry=registry)
+    model_info = Gauge("speechsense_model_info","Loaded model version",["version"],registry=registry)
     def recorded(result):
         body = json.loads(result.body)
         outcomes.labels(body["status"], body["sentiment"] or "none").inc()
@@ -266,7 +305,8 @@ def create_app(runtime=None):
             confidence.observe(body["confidence"])
         if body["text"] is not None:
             length.observe(len(body["text"]))
-        logger.info(json.dumps({"timestamp":datetime.now(timezone.utc).isoformat(),"level":"INFO","service":"speechsense","request_id":body["request_id"],"status":body["status"],"model_version":body["model_version"],"error_category":body["status"] if body["status"] not in ('ok','ood') else None}))
+        start=request_started.get()
+        logger.info(json.dumps({"timestamp":datetime.now(timezone.utc).isoformat(),"level":"INFO","service":"speechsense","request_id":body["request_id"],"status":body["status"],"model_version":body["model_version"],"duration_seconds":time.perf_counter()-start if start is not None else None,"error_category":body["status"] if body["status"] not in ('ok','ood') else None}))
         return result
     @asynccontextmanager
     async def lifespan(app):
@@ -279,6 +319,7 @@ def create_app(runtime=None):
         r = app.state.runtime
         readiness.labels("text").set(int(r is not None))
         readiness.labels("audio").set(int(r is not None and r.asr is not None))
+        if r is not None: model_info.labels(r.model_version).set(1)
         yield
     app=FastAPI(title='SpeechSense',version='1.0',lifespan=lifespan)
     @app.middleware("http")
@@ -288,6 +329,10 @@ def create_app(runtime=None):
             return await call_next(request)
         started = time.perf_counter()
         size=request.headers.get('content-length')
+        if size is None or request.headers.get('transfer-encoding'):
+            requests.labels(route,'411').inc()
+            latency.labels(route).observe(time.perf_counter()-started)
+            return recorded(response('invalid_input',uuid4().hex,411))
         cap=65536 if route=='/v1/predict/text' else MAX_AUDIO+65536
         if size is not None:
             try:
@@ -299,6 +344,7 @@ def create_app(runtime=None):
                 requests.labels(route,'422').inc()
                 return recorded(response('invalid_input',uuid4().hex,422))
         active.inc()
+        token=request_started.set(started)
         code = 500
         try:
             result = await call_next(request)
@@ -308,6 +354,7 @@ def create_app(runtime=None):
             requests.labels(route, str(code)).inc()
             latency.labels(route).observe(time.perf_counter()-started)
             active.dec()
+            request_started.reset(token)
     @app.get("/metrics", include_in_schema=False)
     def metrics():
         return Response(generate_latest(registry), media_type=CONTENT_TYPE_LATEST)

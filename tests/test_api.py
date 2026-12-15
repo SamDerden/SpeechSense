@@ -145,3 +145,32 @@ def test_request_content_length_limit():
     with TestClient(create_app(runtime())) as c:
         r=c.post("/v1/predict/text",json={"text":"x"*70000})
         assert r.status_code==413 and r.json()["status"]=="invalid_input"
+
+
+def test_evaluated_ood_rule_layer():
+    from server.app import ood_rule_reason,validate_ood_rules
+    rules={"min_tokens":3,"min_avg_token_len":2.,"min_word_ratio":.5,"min_coverage":.5,"max_latin_ratio":.5,"max_cyr_min":.3,"max_caps_ratio":.6,"max_punct_ratio":.25,"min_confidence":.55,"max_entropy":1.}
+    rules,vocab=validate_ood_rules(rules,{"хороший","товар","всё","понравилось","плохой","качество"})
+    assert ood_rule_reason("Хороший товар, всё понравилось",rules,vocab) is None
+    assert ood_rule_reason("ок",rules,vocab)=="too_short"
+    assert ood_rule_reason("This is an English review",rules,vocab)=="mostly_latin"
+    assert ood_rule_reason("ХОРОШИЙ ТОВАР ВСЁ ПОНРАВИЛОСЬ",rules,vocab)=="spam_caps"
+    assert ood_rule_reason("Совершенно неизвестное сочетание слов",rules,vocab)=="low_vocab_coverage"
+
+
+def test_chunked_prediction_request_is_rejected():
+    with TestClient(create_app(runtime())) as c:
+        r=c.post("/v1/predict/text",headers={"transfer-encoding":"chunked","content-type":"application/json"},content=iter([b'{"text":"',b'test"}']))
+        assert r.status_code==411 and r.json()["status"]=="invalid_input"
+
+
+def test_model_version_metric_and_safe_log(caplog):
+    import logging,json
+    with caplog.at_level(logging.INFO,logger="server.app"):
+        with TestClient(create_app(runtime())) as c:
+            r=c.post("/v1/predict/text",json={"text":"Секретный тестовый текст"})
+            assert r.status_code==200
+            assert 'speechsense_model_info{version="contract-test"} 1.0' in c.get("/metrics").text
+    logs=[json.loads(r.message) for r in caplog.records if r.name=="server.app" and r.message.startswith("{")]
+    assert logs and logs[-1]["duration_seconds"]>=0
+    assert "Секретный тестовый текст" not in caplog.text
