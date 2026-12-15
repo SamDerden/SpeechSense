@@ -155,3 +155,17 @@ def test_resume_bundle_rejects_path_traversal(tmp_path):
     with pytest.raises(ValueError,match="Unsafe"):
         import_bundle(bundle,file_sha(bundle),tmp_path/"output","a"*40)
     assert not (tmp_path/"output").exists()
+
+
+def test_classical_resume_does_not_refit(tmp_path,monkeypatch):
+    from classical_runner import run,models
+    train=pd.DataFrame({"row_id":range(30),"sentiment":[i%3 for i in range(30)],"text":[("обычный товар описание" if i%3==0 else "отличный товар нравится" if i%3==1 else "плохой товар ужас") for i in range(30)]})
+    val=train.iloc[:9].assign(row_id=range(30,39))
+    run(train,val,tmp_path,smoke=True,only=["logreg"])
+    def fail(*args,**kwargs): raise AssertionError("Unexpected refit")
+    from sklearn.linear_model import LogisticRegression
+    monkeypatch.setattr(LogisticRegression,"fit",fail)
+    run(train,val,tmp_path,smoke=True,only=["logreg"],resume=True)
+    (tmp_path/"logreg/model.joblib").write_bytes(b"tampered")
+    with pytest.raises(ValueError,match="Damaged"):
+        run(train,val,tmp_path,smoke=True,only=["logreg"],resume=True)
