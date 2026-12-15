@@ -31,6 +31,7 @@ MAX_AUDIO = 20 * 1024 * 1024
 MAX_AUDIO_SECONDS = 600
 MAX_REQUEST_WAIT_SECONDS = 15
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
 
 
 class TextInput(BaseModel):
@@ -106,7 +107,7 @@ def classify(runtime, text, rid, stages=None):
         return response('model_error',rid,500)
 
 
-def verify_model_manifest(directory, expected_sha, version):
+def verify_model_manifest(directory, expected_sha, version=None, kind='sentiment'):
     """The outer digest is provided through trusted deployment configuration."""
     directory=Path(directory).resolve()
     manifest=directory/"manifest.json"
@@ -116,8 +117,14 @@ def verify_model_manifest(directory, expected_sha, version):
     if hashlib.sha256(raw).hexdigest()!=expected_sha:
         raise ValueError("Model manifest checksum mismatch")
     info=json.loads(raw)
-    if info.get("model_version")!=version or info.get("format")!="hf" or info.get("label_mapping")!={"0":"neutral","1":"positive","2":"negative"}:
-        raise ValueError("Incompatible model manifest")
+    if kind=="sentiment":
+        if info.get("model_version")!=version or info.get("format")!="hf" or info.get("label_mapping")!={"0":"neutral","1":"positive","2":"negative"}:
+            raise ValueError("Incompatible model manifest")
+    elif kind=="asr":
+        if info.get("format")!="whisper" or not info.get("model_version"):
+            raise ValueError("Incompatible ASR manifest")
+    else:
+        raise ValueError("Unknown model bundle kind")
     files=info.get("files")
     if not isinstance(files,dict) or not files:
         raise ValueError("Missing model artifact hashes")
@@ -138,6 +145,7 @@ def verify_model_manifest(directory, expected_sha, version):
         with path.open("rb") as f:
             if hashlib.file_digest(f,"sha256").hexdigest()!=digest:
                 raise ValueError("Model file checksum mismatch")
+    if kind=="asr": return None
     thresholds=tuple(info.get("decision_policy",{}).get("thresholds",()))
     policy((1.,0.,0.),thresholds)
     return thresholds
@@ -219,11 +227,16 @@ def load_runtime():
     asr=None
     asr_dir=os.environ.get('SPEECHSENSE_ASR_DIR')
     if asr_dir and Path(asr_dir).is_dir():
-        recognizer=pipeline('automatic-speech-recognition',model=asr_dir,device=0 if device.type=='cuda' else -1,chunk_length_s=30,model_kwargs={'local_files_only':True,'use_safetensors':True})
-        def asr(path):
-            with TemporaryDirectory(prefix='speechsense-decoded-') as tmp:
-                decoded=decode_audio(path,Path(tmp)/'decoded.wav')
-                return recognizer(str(decoded),generate_kwargs={'language':'russian','task':'transcribe'})['text'].strip()
+        try:
+            verify_model_manifest(asr_dir,os.environ.get('SPEECHSENSE_ASR_MANIFEST_SHA256'),kind='asr')
+            recognizer=pipeline('automatic-speech-recognition',model=asr_dir,device=0 if device.type=='cuda' else -1,chunk_length_s=30,model_kwargs={'local_files_only':True,'use_safetensors':True})
+            def asr(path):
+                with TemporaryDirectory(prefix='speechsense-decoded-') as tmp:
+                    decoded=decode_audio(path,Path(tmp)/'decoded.wav')
+                    return recognizer(str(decoded),generate_kwargs={'language':'russian','task':'transcribe'})['text'].strip()
+        except Exception:
+            logger.warning('ASR artifact initialization failed; audio unavailable')
+            asr=None
     return Runtime(sentiment,ood,version,asr,thresholds)
 
 
