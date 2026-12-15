@@ -5,7 +5,7 @@ from transformers import AutoConfig, AutoModel, AutoModelForSequenceClassificati
 from transformers.modeling_outputs import SequenceClassifierOutput
 
 LABELS = {0: "neutral", 1: "positive", 2: "negative"}
-CUSTOM = {"custom_head", "mean_pool", "multitask"}
+CUSTOM = {"custom_head", "mean_pool", "multitask", "multitask_length"}
 
 
 class SpeechSenseClassifier(PreTrainedModel):
@@ -19,9 +19,9 @@ class SpeechSenseClassifier(PreTrainedModel):
         self.encoder = AutoModel.from_config(config)
         h = config.hidden_size
         self.kind = kind
-        if kind == "multitask":
+        if kind in ("multitask", "multitask_length"):
             self.head = nn.Linear(h, 3)
-            self.auxiliary_head = nn.Linear(h, 2)
+            self.auxiliary_head = nn.Linear(h, 5 if kind=="multitask_length" else 2)
         else:
             self.head = nn.Sequential(nn.Dropout(.2), nn.Linear(h*(2 if kind=="mean_pool" else 1), h), nn.GELU(), nn.Dropout(.2), nn.Linear(h,3))
         self.post_init()
@@ -32,7 +32,7 @@ class SpeechSenseClassifier(PreTrainedModel):
     def set_input_embeddings(self, value):
         self.encoder.set_input_embeddings(value)
 
-    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, inputs_embeds=None, labels=None):
+    def forward(self, input_ids=None, attention_mask=None, token_type_ids=None, inputs_embeds=None, labels=None, aux_labels=None):
         args = dict(input_ids=input_ids, attention_mask=attention_mask, inputs_embeds=inputs_embeds, return_dict=True)
         if token_type_ids is not None:
             args["token_type_ids"] = token_type_ids
@@ -46,8 +46,11 @@ class SpeechSenseClassifier(PreTrainedModel):
         loss = None
         if labels is not None:
             loss = nn.functional.cross_entropy(logits, labels)
-            if self.kind == "multitask":
-                loss = loss + .3*nn.functional.cross_entropy(self.auxiliary_head(cls), (labels != 0).long())
+            if self.kind in ("multitask","multitask_length"):
+                aux = (labels != 0).long() if self.kind == "multitask" else aux_labels
+                if aux is None:
+                    raise ValueError("Text-length auxiliary targets required")
+                loss = loss + .3*nn.functional.cross_entropy(self.auxiliary_head(cls), aux)
         return SequenceClassifierOutput(loss=loss, logits=logits)
 
 
