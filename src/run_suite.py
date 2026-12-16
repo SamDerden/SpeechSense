@@ -31,10 +31,10 @@ BASELINE = {"tiny":(64,3e-5,3),"rubert":(16,2e-5,3),"sentiment":(16,2e-5,3),"xlm
 
 
 RESUME_FORMAT = 1
-PRIVATE_TEXT_FILES = {"augmentation.csv", "augmentation_effective.csv"}
+PRIVATE_TEXT_FILES = {"augmentation.csv", "augmentation_effective.csv", "error_analysis.json"}
 SAFE_RESULT_FILES = {
     "manifest.json", "environment.json", "model_revisions.json", "suite_status.json", "suite_complete.json",
-    "experiment_matrix.json", "selection.json", "distillation_comparison.json",
+    "experiment_matrix.json", "selection.json", "distillation_comparison.json", "frozen_decision.json", "evaluation_lock.json",
     "config.json", "complete.json", "paused.json", "reload_verified.json", "augmentation_usage.json",
     "resources.json", "parameter_report.json", "history.json", "decision_policy.json", "validation_metrics.json",
     "validation_predictions.csv", "test_metrics.json", "test_predictions.csv", "effective_train_ids.csv",
