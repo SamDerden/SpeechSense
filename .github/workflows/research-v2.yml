@@ -39,6 +39,11 @@ jobs:
           set -e
           if python src/run_suite.py --mode FULL --out "$RUNNER_TEMP/unauthorized" 2>"$RUNNER_TEMP/gate.log"; then exit 1; fi
           grep -q 'Explicit owner authorization and V2 required' "$RUNNER_TEMP/gate.log"
+      - name: Проверка допуска к полному запуску трансформеров
+        run: |
+          set -e
+          if SPEECHSENSE_DATA_PROTOCOL=V2 python src/run_suite.py --mode TRANSFORMERS_ADVANCED --authorize-full --out "$RUNNER_TEMP/unauthorized_transformers" 2>"$RUNNER_TEMP/transformer_gate.log"; then exit 1; fi
+          grep -q 'Provide the separately approved gate file' "$RUNNER_TEMP/transformer_gate.log"
       - run: python data/download_dataset.py
       - name: Подготовка фиксированного манифеста
         run: |

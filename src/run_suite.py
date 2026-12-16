@@ -181,19 +181,20 @@ def main():
     a = p.parse_args()
     mode = "SMOKE" if a.smoke else a.mode
     root = Path(a.out).resolve()
-    if a.selection_only and mode!="TRANSFORMERS_ADVANCED": raise ValueError("--selection-only requires TRANSFORMERS_ADVANCED")
+    if a.selection_only and (mode!="TRANSFORMERS_ADVANCED" or a.authorize_full): raise ValueError("--selection-only is limited to bounded TRANSFORMERS_ADVANCED")
     if a.ci_ephemeral:
         temp=os.environ.get("RUNNER_TEMP")
         if os.environ.get("GITHUB_ACTIONS")!="true" or not temp or root==Path(temp).resolve() or not root.is_relative_to(Path(temp).resolve()):
             raise PermissionError("Ephemeral cleanup is restricted to a dedicated GitHub Actions temp directory")
         if root.exists() and any(root.iterdir()): raise ValueError("Ephemeral acceptance requires a fresh directory")
-    if bool(a.resume_bundle)!=bool(a.resume_sha256) or (a.resume_bundle and mode!="RESUME"):
+    transformer_only=mode in ("TRANSFORMERS_BASELINE","TRANSFORMERS_ADVANCED")
+    if bool(a.resume_bundle)!=bool(a.resume_sha256) or (a.resume_bundle and mode!="RESUME" and not transformer_only):
         raise ValueError("Bundle and trusted digest are required together, only in RESUME")
     if a.private_resume_export and mode!="EXPORT": raise ValueError("Private export flag requires EXPORT")
     if a.resume_bundle: import_bundle(a.resume_bundle,a.resume_sha256,root,code_revision())
     root.mkdir(parents=True,exist_ok=True)
     previous_manifest=root/"manifest.json"
-    full=mode in ("BASELINES","ADVANCED","FULL") or (mode=="RESUME" and previous_manifest.exists() and json.loads(previous_manifest.read_text()).get("experiment_kind")=="Full")
+    full=(transformer_only and a.authorize_full) or mode in ("BASELINES","ADVANCED","FULL") or (mode=="RESUME" and previous_manifest.exists() and json.loads(previous_manifest.read_text()).get("experiment_kind")=="Full")
     if full and (root/"frozen_decision.json").exists(): raise PermissionError("Decision already frozen; do not retrain or overwrite")
     if full or mode=="FINAL_EVALUATION":
         from research_gate import require_gate
@@ -252,9 +253,9 @@ def main():
             (root/"suite_status.json").write_text(json.dumps(statuses,indent=2))
     def call(script, args):
         subprocess.run([sys.executable,str(src/script),*args],check=True)
-    if full or mode in ("SMOKE","CLASSICAL","RESUME"):
+    if (full and not transformer_only) or mode in ("SMOKE","CLASSICAL","RESUME"):
         task("classical",lambda:call("classical_runner.py",["--data",data,"--out",str(root/"classical")]+([] if full else ["--smoke"])+(["--resume"] if full or mode=="RESUME" else [])))
-    if full or mode in ("SMOKE","NEURAL","RESUME"):
+    if (full and not transformer_only) or mode in ("SMOKE","NEURAL","RESUME"):
         from neural_runner import EXPERIMENTS
         import gzip
         import urllib.request
@@ -420,7 +421,7 @@ def main():
     print(json.dumps({"status":statuses,"experiment_matrix":matrix},indent=2))
     if not statuses or any(s["status"]!="PASS" for s in statuses.values()):
         raise SystemExit(1)
-    if full and mode!="BASELINES":
+    if full and mode!="BASELINES" and not transformer_only:
         from final_evaluation import freeze
         freeze(root,val,code_revision())
     (root/"suite_complete.json").write_text(json.dumps({"mode":mode,"status":"PASS","experiment_kind":"Full" if full else "Smoke","note":"Final test requires separate GATE B approval; no Test metrics generated here"},indent=2))
