@@ -63,5 +63,19 @@ jobs:
       - run: |
           for i in $(seq 1 30); do curl -fsS http://localhost:8000/health && exit 0; sleep 2; done
           exit 1
+      - name: Аудит фактических Python-зависимостей контейнеров
+        run: |
+          set -e
+          python -m venv /tmp/speechsense-audit
+          /tmp/speechsense-audit/bin/pip install pip-audit==2.9.0
+          status=0
+          for svc in server bot; do
+            docker compose --profile bot run --rm --no-deps --entrypoint python "$svc" -m pip freeze --all > "/tmp/${svc}-freeze.txt"
+            sed 's/+cpu$//' "/tmp/${svc}-freeze.txt" > "/tmp/${svc}-audit.txt"
+            test -s "/tmp/${svc}-audit.txt"
+            echo "Аудит контейнера: $svc"
+            /tmp/speechsense-audit/bin/pip-audit --strict --disable-pip --no-deps -r "/tmp/${svc}-audit.txt" || status=1
+          done
+          exit "$status"
       - if: always()
         run: docker compose --profile bot --profile monitoring down -v
