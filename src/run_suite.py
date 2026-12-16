@@ -259,11 +259,12 @@ def main():
         if entry:
             try:
                 d=root/entry["directory"]
-                assert d.resolve().is_relative_to(root)
+                if not d.resolve().is_relative_to(root): raise ValueError("Invalid cached directory")
                 for filename,digest in entry["hashes"].items():
-                    assert file_sha(root/filename)==digest
+                    artifact=root/filename
+                    if not artifact.resolve().is_relative_to(root) or file_sha(artifact)!=digest: raise ValueError("Cached artifact checksum mismatch")
                 if entry["kind"]=="run":
-                    assert (d/"best").is_dir() and (d/"complete.json").is_file()
+                    if not (d/"best").is_dir() or not (d/"complete.json").is_file(): raise ValueError("Cached checkpoint missing")
                     value=(d,entry["args"])
                 else:
                     value=json.loads((d/"validation_metrics.json").read_text())
@@ -272,8 +273,8 @@ def main():
                 reached=name==a.through_task
                 (root/"suite_status.json").write_text(json.dumps(statuses,indent=2))
                 return value
-            except (OSError,ValueError,KeyError,AssertionError,TypeError):
-                cache.pop(name,None); atomic_cache()
+            except (OSError,ValueError,KeyError,AssertionError,TypeError) as exc:
+                raise RuntimeError("Cached experiment damaged; restore the trusted private bundle: "+name) from exc
 
         try:
             value = fn()
