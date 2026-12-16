@@ -327,3 +327,26 @@ def test_bot_queue_preserves_order_when_first_notification_is_slow():
         await asyncio.gather(a,b)
         assert order == ['first','second'] and q.pending == 0
     asyncio.run(scenario())
+
+
+def test_progress_is_replaced_and_fallback_cleans_up():
+    import asyncio
+    from telegram_bot.bot import finish_progress, audio_request_timeout
+    async def scenario():
+        events=[]
+        class Message:
+            async def reply(self,text): events.append(('reply',text))
+        class Progress:
+            async def edit_text(self,text): events.append(('edit',text))
+            async def delete(self): events.append(('delete',None))
+        class Broken(Progress):
+            async def edit_text(self,text): raise RuntimeError('edit failed')
+        await finish_progress(Message(),Progress(),'result')
+        assert events==[('edit','result')]
+        events.clear()
+        await finish_progress(Message(),Broken(),'result')
+        assert events==[('reply','result'),('delete',None)]
+    asyncio.run(scenario())
+    assert audio_request_timeout(3)==60
+    assert 129 < audio_request_timeout(107) < 200
+    assert audio_request_timeout(600)==300
