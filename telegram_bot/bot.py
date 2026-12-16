@@ -4,11 +4,44 @@ from collections import deque
 from io import BytesIO
 import os
 import math
+import logging
+from contextlib import asynccontextmanager
 
 LABELS = {'neutral':'Нейтральная','positive':'Позитивная','negative':'Негативная'}
 MAX_AUDIO = 20 * 1024 * 1024
 MAX_AUDIO_SECONDS = 600
 ERRORS = {'ood':'Сообщение вне целевого домена: не могу достоверно определить тональность.','invalid_input':'Некорректный или слишком большой файл/текст.','asr_error':'Не удалось распознать речь.','model_error':'Ошибка модели. Попробуйте позже.','service_unavailable':'Сервис анализа пока недоступен.'}
+
+
+MAX_PENDING = 8
+AUDIO_REQUEST_TIMEOUT = 1200
+logger = logging.getLogger(__name__)
+
+
+class QueueFull(RuntimeError):
+    pass
+
+
+class RequestQueue:
+    """One inference at a time; bound admitted work, including waiters."""
+    def __init__(self, capacity=MAX_PENDING):
+        self.capacity = capacity
+        self.pending = 0
+        self.lock = asyncio.Lock()
+
+    @asynccontextmanager
+    async def slot(self, notify=None):
+        if self.pending >= self.capacity:
+            raise QueueFull()
+        waiting = self.pending > 0
+        self.pending += 1
+        try:
+            if notify is not None:
+                await notify(waiting)
+            async with self.lock:
+                yield
+        finally:
+            self.pending -= 1
 
 
 class AudioTooLarge(ValueError):
@@ -70,7 +103,7 @@ async def main():
     dp=Dispatcher()
     seen=set()
     order=deque()
-    limit=asyncio.Semaphore(4)
+    queue=RequestQueue()
     def remember(message):
         key=(message.chat.id,message.message_id)
         if key in seen:
@@ -83,16 +116,21 @@ async def main():
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as session:
         @dp.message(CommandStart())
         async def start(message):
-            await message.answer('Пришлите текст или голосовое сообщение для анализа тональности.')
+            await message.answer('Пришлите голосовое сообщение для расшифровки или текст для анализа тональности. Длинные записи могут обрабатываться несколько минут.')
         async def send(message, endpoint, **kwargs):
+            timeout = AUDIO_REQUEST_TIMEOUT if endpoint.endswith('/audio') else 120
             try:
-                async with session.post(base+endpoint,**kwargs) as response:
+                async with session.post(base+endpoint,timeout=aiohttp.ClientTimeout(total=timeout,connect=15),**kwargs) as response:
                     result=await response.json()
                     if not isinstance(result,dict):
                         raise ValueError('Invalid server response')
-                await message.answer(render_result(result))
-            except (aiohttp.ClientError,asyncio.TimeoutError,ValueError):
-                await message.answer(ERRORS['service_unavailable'])
+                await message.reply(render_result(result))
+            except asyncio.TimeoutError:
+                logger.warning("BOT_API_TIMEOUT route=%s",endpoint)
+                await message.reply('Время обработки истекло. Попробуйте отправить более короткую запись.')
+            except (aiohttp.ClientError,ValueError) as exc:
+                logger.warning("BOT_API_FAILURE route=%s category=%s",endpoint,type(exc).__name__)
+                await message.reply(ERRORS['service_unavailable'])
         @dp.message(F.voice | F.audio)
         async def audio(message):
             if not remember(message):
@@ -101,22 +139,33 @@ async def main():
             if (item.file_size is not None and item.file_size>MAX_AUDIO) or item.duration>MAX_AUDIO_SECONDS:
                 await message.answer(ERRORS['invalid_input'])
                 return
+            async def notify(waiting):
+                await message.reply('Голосовое в очереди. Пришлю расшифровку после предыдущих сообщений.' if waiting else 'Распознаю голосовое сообщение. Длинная запись может занять несколько минут.')
             try:
-                async with limit:
+                async with queue.slot(notify):
                     with LimitedAudioBuffer() as data:
                         await bot.download(item,destination=data)
                         form=aiohttp.FormData()
                         form.add_field('file',data.getvalue(),filename='input.audio',content_type='application/octet-stream')
                         await send(message,'/v1/predict/audio',data=form)
+            except QueueFull:
+                await message.reply('Очередь заполнена. Повторите отправку после завершения предыдущих сообщений.')
             except AudioTooLarge:
-                await message.answer(ERRORS['invalid_input'])
-            except Exception:
-                await message.answer(ERRORS['service_unavailable'])
+                await message.reply(ERRORS['invalid_input'])
+            except Exception as exc:
+                logger.warning("BOT_AUDIO_FAILURE category=%s",type(exc).__name__)
+                await message.reply(ERRORS['service_unavailable'])
         @dp.message(F.text)
         async def text(message):
             if remember(message):
-                async with limit:
-                    await send(message,'/v1/predict/text',json={'text':message.text})
+                async def notify(waiting):
+                    if waiting:
+                        await message.reply('Сообщение в очереди.')
+                try:
+                    async with queue.slot(notify):
+                        await send(message,'/v1/predict/text',json={'text':message.text})
+                except QueueFull:
+                    await message.reply('Очередь заполнена. Повторите отправку позже.')
         try:
             await dp.start_polling(bot)
         finally:

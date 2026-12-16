@@ -230,3 +230,69 @@ def test_independent_asr_is_not_implicit_demo(monkeypatch):
         assert 'Проверочная расшифровка' in reply and 'Тональность временно недоступна' in reply
         assert c.post('/v1/predict/text',json={'text':'Спасибо'}).status_code==503
         assert 'speechsense_model_ready{kind="asr"} 1.0' in c.get('/metrics').text
+
+
+def test_bot_serial_queue_and_capacity():
+    import asyncio
+    from telegram_bot.bot import RequestQueue, QueueFull, AUDIO_REQUEST_TIMEOUT
+    async def scenario():
+        q = RequestQueue(capacity=2)
+        release = asyncio.Event()
+        first_started = asyncio.Event()
+        second_notified = asyncio.Event()
+        order = []
+        async def first():
+            async with q.slot():
+                order.append('first')
+                first_started.set()
+                await release.wait()
+        async def notify(waiting):
+            assert waiting
+            second_notified.set()
+        async def second():
+            async with q.slot(notify):
+                order.append('second')
+        a = asyncio.create_task(first())
+        await first_started.wait()
+        b = asyncio.create_task(second())
+        await second_notified.wait()
+        assert order == ['first'] and q.pending == 2
+        with pytest.raises(QueueFull):
+            async with q.slot():
+                raise AssertionError('queue admitted excess work')
+        release.set()
+        await asyncio.gather(a,b)
+        assert order == ['first','second'] and q.pending == 0
+        async with q.slot():
+            assert q.pending == 1
+        assert q.pending == 0
+    asyncio.run(scenario())
+    assert AUDIO_REQUEST_TIMEOUT > 120
+
+
+def test_bot_queue_releases_on_cancel_and_notify_failure():
+    import asyncio
+    from telegram_bot.bot import RequestQueue
+    async def scenario():
+        q = RequestQueue(capacity=2)
+        async def broken(waiting):
+            raise RuntimeError('notification failed')
+        with pytest.raises(RuntimeError):
+            async with q.slot(broken):
+                pass
+        assert q.pending == 0
+        waiting = asyncio.Event()
+        async def notify(_):
+            waiting.set()
+        async def task():
+            async with q.slot(notify):
+                raise AssertionError('cancelled waiter entered')
+        async with q.slot():
+            other=asyncio.create_task(task())
+            await waiting.wait()
+            other.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await other
+            assert q.pending == 1
+        assert q.pending == 0
+    asyncio.run(scenario())
