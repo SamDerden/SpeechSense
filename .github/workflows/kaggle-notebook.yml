@@ -1,0 +1,49 @@
+name: Проверка исследовательского ноутбука Kaggle
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'notebooks/Kaggle_Transformers_V2.ipynb'
+      - 'src/run_suite.py'
+      - '.github/workflows/kaggle-notebook.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  structure:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Проверка структуры, синтаксиса и закреплённой ревизии
+        run: |
+          python - <<'PY'
+          import ast,json,re,subprocess
+          from pathlib import Path
+          n=json.loads(Path("notebooks/Kaggle_Transformers_V2.ipynb").read_text())
+          cells=n["cells"]
+          assert n["nbformat"]==4
+          for i,c in enumerate(cells):
+              if c["cell_type"]=="code":
+                  ast.parse("".join(c["source"]),filename=f"cell_{i}")
+                  assert not c["outputs"] and c["execution_count"] is None
+          blocks=[i for i,c in enumerate(cells) if c["cell_type"]=="markdown" and "".join(c["source"]).startswith("### Интерпретация результатов")]
+          assert len(blocks)==37
+          for i in blocks:
+              assert [cells[j]["cell_type"] for j in range(i-3,i+2)]==["markdown","code","code","markdown","code"]
+              assert "run_block(" in "".join(cells[i-2]["source"])
+              assert "render(" in "".join(cells[i-1]["source"])
+              assert "interpret(" in "".join(cells[i+1]["source"])
+          setup="".join(cells[2]["source"])
+          assert 'STAGE = "PREFLIGHT"' in setup and 'OWNER_APPROVED = False' in setup
+          revision=re.search(r'REVISION = "([a-f0-9]{40})"',setup).group(1)
+          subprocess.run(["git","fetch","origin",revision],check=True)
+          source=subprocess.check_output(["git","show",revision+":src/run_suite.py"],text=True)
+          ast.parse(source)
+          assert '"--through-task"' in source and '"--reuse-block-results"' in source
+          ast.parse(Path("src/run_suite.py").read_text())
+          print("37 structured experiment blocks; all Python cells parsed; default safe; pinned code verified")
+          PY
