@@ -3,28 +3,28 @@
   "seed": 42,
   "raw_rows": 224264,
   "raw_class_counts": {
-    "0": 51656,
     "1": 114005,
-    "2": 58603
+    "2": 58603,
+    "0": 51656
   },
   "missing_required_rows": 0,
   "short_rows": 79,
   "short_class_counts": {
-    "0": 10,
     "1": 61,
+    "0": 10,
     "2": 8
   },
   "conflicting_rows": 60,
   "conflicting_keys": 28,
   "conflicting_class_counts": {
-    "0": 25,
     "1": 25,
+    "0": 25,
     "2": 10
   },
   "duplicate_rows_removed": 127,
   "duplicate_class_counts": {
-    "0": 24,
     "1": 85,
+    "0": 24,
     "2": 18
   },
   "retained_rows": 223998,
@@ -68,9 +68,9 @@
     "train": {
       "rows": 167999,
       "class_counts": {
-        "0": 38698,
         "1": 85376,
-        "2": 43925
+        "2": 43925,
+        "0": 38698
       },
       "source_counts": {
         "ru_sentiment_dataset_train": 132039,
@@ -82,9 +82,9 @@
     "validation": {
       "rows": 33599,
       "class_counts": {
-        "0": 7739,
         "1": 17075,
-        "2": 8785
+        "2": 8785,
+        "0": 7739
       },
       "source_counts": {
         "ru_sentiment_dataset_train": 26469,
@@ -96,9 +96,9 @@
     "test": {
       "rows": 22400,
       "class_counts": {
-        "0": 5160,
         "1": 11383,
-        "2": 5857
+        "2": 5857,
+        "0": 5160
       },
       "source_counts": {
         "ru_sentiment_dataset_train": 17599,
