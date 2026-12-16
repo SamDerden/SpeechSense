@@ -1,2 +1,3 @@
-# Model artifacts
-Store configuration, version, label mapping, checksum and external artifact references. No trained weights yet.
+# Артефакты моделей
+
+В Railway развёртываются ровно три активных комплекта: один выбранный по Validation sentiment-трансформер, отдельный OOD и Whisper Small INT8. Исследовательские модели не загружаются в production. В GitHub хранятся конфигурации, маппинг классов, версии, контрольные суммы и ссылки на проверенные веса. Приватные checkpoint остаются в исследовательском хранилище. Финальный комплект sentiment/OOD и его сквозная приёмка пока не подтверждены.

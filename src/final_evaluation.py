@@ -100,11 +100,14 @@ def freeze(root,val,revision):
         if row.get('experiment_kind')!='Full' or row.get('data_protocol')!='V2': raise ValueError('Mixed protocol or smoke registry')
         model_artifacts(root,rel)
         metric=validation_policy(root,rel,expected)
-        ranked.append({'experiment_id':rel,'macro_f1':metric['macro_f1'],'accuracy':metric['accuracy']})
+        kind=model_kind(safe(root,rel))
+        ranked.append({'experiment_id':rel,'macro_f1':metric['macro_f1'],'accuracy':metric['accuracy'],'model_kind':kind,'production_eligible':kind=='transformer'})
     ranked.sort(key=lambda x:(-x['macro_f1'],x['experiment_id']))
-    winner=ranked[0]['experiment_id']
+    eligible=[r for r in ranked if r['production_eligible']]
+    if not eligible: raise PermissionError('A completed single V2 transformer is required for production selection')
+    winner=eligible[0]['experiment_id']
     files=model_artifacts(root,winner)
-    frozen={'data_protocol':'V2','split_manifest_sha256':MANIFEST_SHA,'code_revision':revision,'selection_split':'validation','primary_metric':'macro_f1','tie_breaker':'experiment_id ascending','winner':winner,'winner_kind':model_kind(root/winner),'ranked':ranked,'validation_rows':len(val),'winner_artifact_sha256':{p.relative_to(root).as_posix():sha(p) for p in files},'manifest_sha256':sha(root/'manifest.json'),'registry_sha256':sha(root/'experiment_matrix.json')}
+    frozen={'data_protocol':'V2','split_manifest_sha256':MANIFEST_SHA,'code_revision':revision,'selection_split':'validation','primary_metric':'macro_f1','tie_breaker':'experiment_id ascending','winner':winner,'winner_kind':model_kind(root/winner),'selection_scope':'single_transformer_only','research_winner':ranked[0]['experiment_id'],'production_ranked':eligible,'ranked':ranked,'validation_rows':len(val),'winner_artifact_sha256':{p.relative_to(root).as_posix():sha(p) for p in files},'manifest_sha256':sha(root/'manifest.json'),'registry_sha256':sha(root/'experiment_matrix.json')}
     atomic_json(dest,frozen); print('FROZEN_DECISION_SHA256',sha(dest),flush=True)
     return frozen
 
@@ -187,6 +190,8 @@ def final_test(root,test,revision,approval,digest,decision_sha):
     f=json.loads(decision.read_text())
     if f.get('code_revision')!=revision or f.get('selection_split')!='validation' or f.get('split_manifest_sha256')!=MANIFEST_SHA or f.get('manifest_sha256')!=sha(root/'manifest.json') or f.get('registry_sha256')!=sha(root/'experiment_matrix.json'):
         raise ValueError('Frozen decision or provenance mismatch')
+    if f.get('selection_scope')!='single_transformer_only' or f.get('winner_kind')!='transformer' or model_kind(safe(root,f['winner']))!='transformer':
+        raise PermissionError('Final production evaluation requires one frozen transformer, not a research ensemble')
     actual={p.relative_to(root).as_posix():sha(p) for p in model_artifacts(root,f['winner'])}
     if actual!=f['winner_artifact_sha256']: raise ValueError('Frozen model artifact mismatch')
     out=root/'final_test'; out.mkdir(exist_ok=False)

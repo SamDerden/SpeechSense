@@ -37,7 +37,7 @@ def test_kim_record_checkpoints_average():
     with pytest.raises(ValueError): average_improving_checkpoints([])
     with pytest.raises(ValueError): average_improving_checkpoints(states+states[:1])
 
-def test_frozen_selection_and_single_test(tmp_path):
+def test_frozen_selection_and_single_test(tmp_path,monkeypatch):
     from sklearn.pipeline import Pipeline
     from sklearn.feature_extraction.text import CountVectorizer
     from sklearn.linear_model import LogisticRegression
@@ -48,17 +48,30 @@ def test_frozen_selection_and_single_test(tmp_path):
     (root/'manifest.json').write_text(json.dumps({'data_protocol':'V2','experiment_kind':'Full','split_manifest_sha256':MANIFEST_SHA,'code_revision':rev}))
     (root/'suite_status.json').write_text(json.dumps({'fixture':{'status':'PASS'}}))
     candidates=[]
-    for name in ['a','b']:
+    for name in ['a','b','c']:
         d=root/name; d.mkdir()
         model=Pipeline([('vec',CountVectorizer()),('cls',LogisticRegression(random_state=42))])
-        model.fit(val.text,val.sentiment if name=='a' else (val.sentiment+1)%3)
+        model.fit(val.text,val.sentiment if name in ('a','b') else (val.sentiment+1)%3)
         joblib.dump(model,d/'model.joblib')
         (d/'config.json').write_text(json.dumps({'data_protocol':'V2','split_manifest_sha256':MANIFEST_SHA,'smoke':False}))
         p=model.predict_proba(val.text); f=pd.DataFrame({'row_id':val.row_id,'label':val.sentiment,'prediction':p.argmax(1),'p0':p[:,0],'p1':p[:,1],'p2':p[:,2]})
         f.to_csv(d/'validation_predictions.csv',index=False)
+        if name in ('b','c'):
+            (d/'best').mkdir()
+            (d/'model.joblib').replace(d/'best'/'fixture.joblib')
+            (d/'parameter_report.json').write_text('{}')
         candidates.append({'experiment_id':name,'data_protocol':'V2','experiment_kind':'Full'})
     (root/'experiment_matrix.json').write_text(json.dumps(candidates))
-    decision=freeze(root,val,rev); assert decision['winner']=='a'
+    import final_evaluation
+    matrix=root/'experiment_matrix.json'
+    matrix.write_text(json.dumps(candidates[:1]))
+    with pytest.raises(PermissionError,match='single V2 transformer'): freeze(root,val,rev)
+    matrix.write_text(json.dumps(candidates))
+    decision=freeze(root,val,rev)
+    assert decision['winner']=='b' and decision['research_winner']=='a'
+    assert decision['winner_kind']=='transformer' and decision['selection_scope']=='single_transformer_only'
+    assert [r['experiment_id'] for r in decision['production_ranked']]==['b','c']
+    monkeypatch.setattr(final_evaluation,'base_probs',lambda d,frame: joblib.load(d/'best'/'fixture.joblib').predict_proba(frame.text))
     with pytest.raises(FileExistsError): freeze(root,val,rev)
     dsha=sha(root/'frozen_decision.json')
     approval=root/'approval.json'
@@ -66,6 +79,6 @@ def test_frozen_selection_and_single_test(tmp_path):
     with pytest.raises(PermissionError): final_test(root,test,rev,approval,sha(approval),'0'*64)
     assert not (root/'final_test').exists()
     metrics=final_test(root,test,rev,approval,sha(approval),dsha)
-    assert metrics['model']=='a' and metrics['test_rows']==6
+    assert metrics['model']=='b' and metrics['test_rows']==6
     assert metrics['confusion_matrix_labels']==['Neutral','Positive','Negative']
     with pytest.raises(FileExistsError): final_test(root,test,rev,approval,sha(approval),dsha)
