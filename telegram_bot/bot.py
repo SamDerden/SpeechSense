@@ -26,22 +26,33 @@ class RequestQueue:
     """One inference at a time; bound admitted work, including waiters."""
     def __init__(self, capacity=MAX_PENDING):
         self.capacity = capacity
-        self.pending = 0
-        self.lock = asyncio.Lock()
+        self._tickets = deque()
+
+    @property
+    def pending(self):
+        return len(self._tickets)
 
     @asynccontextmanager
     async def slot(self, notify=None):
         if self.pending >= self.capacity:
             raise QueueFull()
         waiting = self.pending > 0
-        self.pending += 1
+        ticket = asyncio.get_running_loop().create_future()
+        self._tickets.append(ticket)
+        if not waiting:
+            ticket.set_result(None)
         try:
             if notify is not None:
                 await notify(waiting)
-            async with self.lock:
-                yield
+            await ticket
+            yield
         finally:
-            self.pending -= 1
+            was_first = self._tickets[0] is ticket
+            self._tickets.remove(ticket)
+            if was_first and self._tickets:
+                following = self._tickets[0]
+                if not following.done():
+                    following.set_result(None)
 
 
 class AudioTooLarge(ValueError):

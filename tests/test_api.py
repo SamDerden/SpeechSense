@@ -1,3 +1,4 @@
+import pytest
 from pathlib import Path
 from fastapi.testclient import TestClient
 from server.app import Runtime,create_app,MAX_AUDIO
@@ -295,4 +296,34 @@ def test_bot_queue_releases_on_cancel_and_notify_failure():
                 await other
             assert q.pending == 1
         assert q.pending == 0
+    asyncio.run(scenario())
+
+
+def test_bot_queue_preserves_order_when_first_notification_is_slow():
+    import asyncio
+    from telegram_bot.bot import RequestQueue
+    async def scenario():
+        q = RequestQueue()
+        first_notifying = asyncio.Event()
+        release = asyncio.Event()
+        second_notifying = asyncio.Event()
+        order=[]
+        async def first_notify(waiting):
+            assert not waiting
+            first_notifying.set()
+            await release.wait()
+        async def second_notify(waiting):
+            assert waiting
+            second_notifying.set()
+        async def worker(name,notify):
+            async with q.slot(notify):
+                order.append(name)
+        a=asyncio.create_task(worker('first',first_notify))
+        await first_notifying.wait()
+        b=asyncio.create_task(worker('second',second_notify))
+        await second_notifying.wait()
+        assert order == []
+        release.set()
+        await asyncio.gather(a,b)
+        assert order == ['first','second'] and q.pending == 0
     asyncio.run(scenario())
