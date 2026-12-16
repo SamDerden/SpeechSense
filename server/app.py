@@ -271,29 +271,38 @@ def load_runtime():
 
 
 def load_asr():
-    """Load independently; a missing sentiment/OOD bundle must not hide ASR readiness."""
+    """Load independently; an explicitly selected CPU backend is never silently replaced."""
     directory=os.environ.get('SPEECHSENSE_ASR_DIR')
     digest=os.environ.get('SPEECHSENSE_ASR_MANIFEST_SHA256')
     if not directory or not digest or not Path(directory).is_dir():
         return None
-    verify_model_manifest(directory,digest,kind='asr')
     import numpy as np
-    import torch
-    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor, pipeline
-    device=0 if torch.cuda.is_available() else -1
-    model=AutoModelForSpeechSeq2Seq.from_pretrained(
-        directory,local_files_only=True,use_safetensors=True,trust_remote_code=False).eval()
-    processor=AutoProcessor.from_pretrained(directory,local_files_only=True,trust_remote_code=False)
-    recognizer=pipeline('automatic-speech-recognition',model=model,
-        tokenizer=processor.tokenizer,feature_extractor=processor.feature_extractor,
-        device=device,chunk_length_s=30)
+    backend=os.environ.get('SPEECHSENSE_ASR_BACKEND','hf')
+    if backend=='ct2-int8':
+        from server.asr_cpu import load_cpu_asr
+        recognize=load_cpu_asr(directory,digest,os.environ.get('SPEECHSENSE_ASR_SOURCE_MANIFEST_SHA256'),threads=1)
+    elif backend=='hf':
+        verify_model_manifest(directory,digest,kind='asr')
+        import torch
+        from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor, pipeline
+        device=0 if torch.cuda.is_available() else -1
+        model=AutoModelForSpeechSeq2Seq.from_pretrained(
+            directory,local_files_only=True,use_safetensors=True,trust_remote_code=False).eval()
+        processor=AutoProcessor.from_pretrained(directory,local_files_only=True,trust_remote_code=False)
+        recognizer=pipeline('automatic-speech-recognition',model=model,
+            tokenizer=processor.tokenizer,feature_extractor=processor.feature_extractor,
+            device=device,chunk_length_s=30)
+        def recognize(samples):
+            return recognizer({'raw':samples,'sampling_rate':16000},
+                generate_kwargs={'language':'russian','task':'transcribe'})['text'].strip()
+    else:
+        raise ValueError('Unsupported ASR backend')
     def asr(path):
         with TemporaryDirectory(prefix='speechsense-decoded-') as tmp:
             decoded=decode_audio(path,Path(tmp)/'decoded.wav')
             with wave.open(str(decoded),'rb') as audio:
                 samples=np.frombuffer(audio.readframes(audio.getnframes()),dtype='<i2').astype(np.float32)/32768
-            return recognizer({'raw':samples,'sampling_rate':16000},
-                generate_kwargs={'language':'russian','task':'transcribe'})['text'].strip()
+            return recognize(samples)
     return asr
 
 

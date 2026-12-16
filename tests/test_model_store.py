@@ -41,3 +41,31 @@ def test_copy_checks_both_digest_types(tmp_path):
 def test_bad_stream_rejected(tmp_path, data, spec):
     with pytest.raises(ValueError):
         copy_verified(io.BytesIO(data), tmp_path/"bad", spec, time.monotonic()+2)
+
+
+def test_ct2_manifest_does_not_relax_hf_pickle_guard(tmp_path):
+    import json
+    from server.asr_cpu import FORMAT, REQUIRED, SOURCE_REVISION, digest, verify_ct2
+    from server.app import verify_model_manifest
+    names=REQUIRED | {"vocabulary.json"}
+    for name in names:
+        (tmp_path/name).write_bytes(b"fixture")
+    source="a"*64
+    meta={"format":FORMAT,"source_revision":SOURCE_REVISION,
+          "source_manifest_sha256":source,"quantization":"int8",
+          "files":{name:digest(tmp_path/name) for name in names}}
+    m=tmp_path/"manifest.json"
+    m.write_text(json.dumps(meta))
+    sha=digest(m)
+    assert verify_ct2(tmp_path,sha,source)==meta
+    with pytest.raises(ValueError):
+        verify_ct2(tmp_path,sha,"b"*64)
+    with pytest.raises(ValueError):
+        verify_model_manifest(tmp_path,sha,kind="asr")
+    (tmp_path/"model.bin").write_bytes(b"tampered")
+    with pytest.raises(ValueError):
+        verify_ct2(tmp_path,sha,source)
+    (tmp_path/"model.bin").write_bytes(b"fixture")
+    (tmp_path/"unsafe.pkl").write_bytes(b"bad")
+    with pytest.raises(ValueError):
+        verify_ct2(tmp_path,sha,source)
