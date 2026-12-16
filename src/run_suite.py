@@ -194,6 +194,7 @@ def main():
     root.mkdir(parents=True,exist_ok=True)
     previous_manifest=root/"manifest.json"
     full=mode in ("BASELINES","ADVANCED","FULL") or (mode=="RESUME" and previous_manifest.exists() and json.loads(previous_manifest.read_text()).get("experiment_kind")=="Full")
+    if full and (root/"frozen_decision.json").exists(): raise PermissionError("Decision already frozen; do not retrain or overwrite")
     if full or mode=="FINAL_EVALUATION":
         from research_gate import require_gate
         if not a.authorize_full or data_protocol()!="V2" or a.ci_ephemeral:

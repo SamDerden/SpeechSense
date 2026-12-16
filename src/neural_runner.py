@@ -182,6 +182,20 @@ def digest(value):
     return hashlib.sha256(json.dumps(value,ensure_ascii=False,sort_keys=True,separators=(',',':')).encode()).hexdigest()
 
 
+def average_improving_checkpoints(states):
+    """Historical Kim v4: mean of the last at most five record-improving epochs."""
+    if not states or len(states)>5: raise ValueError('Expected one to five checkpoint states')
+    result={}
+    for key, first in states[0].items():
+        if any(key not in state or state[key].shape!=first.shape or state[key].dtype!=first.dtype for state in states):
+            raise ValueError('Incompatible checkpoint tensors')
+        # Stream the mean to avoid allocating five extra copies of large embeddings.
+        acc=first.detach().cpu().float().clone()
+        for state in states[1:]: acc.add_(state[key].detach().cpu().float())
+        result[key]=(acc/len(states)).to(first.dtype)
+    return result
+
+
 def atomic_save(value, path):
     tmp = path.with_suffix('.tmp')
     torch.save(value,tmp)
@@ -266,7 +280,7 @@ def main():
             alpha=torch.tensor([1.5,.75,1.],device=y.device)[y]
             return (-alpha*(1-logp.exp())**gamma*logp).mean()
         return F.cross_entropy(logits,y,weight=weight if loss_kind in ('weighted','mild') else None,label_smoothing=.05 if arch=='kim' else 0.)
-    config = {'architecture':arch,'experiment':a.experiment,'embedding':emb,'embedding_sha256':asset_hash,'embedding_dim':dim,'dropout':drop,'max_len':max_len,'loss':loss_kind,'augmentation':aug,'source_sha256':EXPECTED_SHA,**protocol_fields(),'train_rows':len(train),'validation_rows':len(val),'train_order_sha256':digest(train.row_id.tolist()),'validation_order_sha256':digest(val.row_id.tolist()),'vocab_sha256':digest(vocab),'code_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),'torch':str(torch.__version__),'numpy':np.__version__,'device':device.type,'seed':42,'epochs':epochs,'batch':batch,'lr':5e-4,'weight_decay':wd,'smoke':a.smoke}
+    config = {'architecture':arch,'experiment':a.experiment,'embedding':emb,'embedding_sha256':asset_hash,'embedding_dim':dim,'dropout':drop,'max_len':max_len,'loss':loss_kind,'augmentation':aug,'source_sha256':EXPECTED_SHA,**protocol_fields(),'train_rows':len(train),'validation_rows':len(val),'train_order_sha256':digest(train.row_id.tolist()),'validation_order_sha256':digest(val.row_id.tolist()),'vocab_sha256':digest(vocab),'code_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),'torch':str(torch.__version__),'numpy':np.__version__,'device':device.type,'seed':42,'epochs':epochs,'batch':batch,'lr':5e-4,'weight_decay':wd,'smoke':a.smoke,'checkpoint_averaging':'last_five_record_improvements' if arch=='kim' else None}
     checkpoint = out/'checkpoint.pt'
     if a.verify_only:
         state=torch.load(out/'best.pt',map_location='cpu',weights_only=True)
@@ -281,6 +295,8 @@ def main():
     step = start_epoch = start_batch = 0
     best = -1.
     best_state = None
+    improving_states=[]
+    improving_epochs=[]
     bad_epochs = 0
     history = []
     if a.resume:
@@ -295,6 +311,9 @@ def main():
             torch.cuda.set_rng_state_all(state['cuda_rng'])
         step,start_epoch,start_batch = state['step'],state['epoch'],state['batch_index']
         best,best_state,bad_epochs,history = state['best'],state['best_state'],state['bad_epochs'],state['history']
+        improving_states=state.get('improving_states',[])
+        improving_epochs=state.get('improving_epochs',[])
+        if arch=='kim' and len(improving_states)!=len(improving_epochs): raise ValueError('Incomplete Kim checkpoint averaging state')
         actual = infer(model,va,device)
         np.testing.assert_allclose(actual,state['validation_probe'].numpy(),atol=1e-7,rtol=1e-6)
         print('restored_step',step,'optimizer_states',len(optimizer.state),flush=True)
@@ -304,7 +323,7 @@ def main():
     (out/'vocab.json').write_text(json.dumps(vocab,ensure_ascii=False))
     def save(epoch,batch_index):
         probe = torch.from_numpy(infer(model,va,device))
-        state = {'config':config,'model':model.state_dict(),'optimizer':optimizer.state_dict(),'scheduler':scheduler.state_dict() if scheduler is not None else None,'rng':torch.get_rng_state(),'cuda_rng':torch.cuda.get_rng_state_all() if device.type=='cuda' else [],'step':step,'epoch':epoch,'batch_index':batch_index,'best':best,'best_state':best_state,'bad_epochs':bad_epochs,'history':history,'validation_probe':probe}
+        state = {'config':config,'model':model.state_dict(),'optimizer':optimizer.state_dict(),'scheduler':scheduler.state_dict() if scheduler is not None else None,'rng':torch.get_rng_state(),'cuda_rng':torch.cuda.get_rng_state_all() if device.type=='cuda' else [],'step':step,'epoch':epoch,'batch_index':batch_index,'best':best,'best_state':best_state,'improving_states':improving_states,'improving_epochs':improving_epochs,'bad_epochs':bad_epochs,'history':history,'validation_probe':probe}
         atomic_save(state,checkpoint)
     start = time.perf_counter()
     for epoch in range(start_epoch,epochs):
@@ -334,18 +353,26 @@ def main():
         history.append({'epoch':epoch+1,'step':step,'macro_f1':metrics['macro_f1']})
         if metrics['macro_f1']>best:
             best = metrics['macro_f1']
-            best_state = copy.deepcopy(model.state_dict())
+            best_state = {k:v.detach().cpu().clone() for k,v in model.state_dict().items()}
+            if arch=='kim':
+                improving_states.append(best_state)
+                improving_epochs.append({'epoch':epoch+1,'validation_macro_f1':best})
+                improving_states=improving_states[-5:]
+                improving_epochs=improving_epochs[-5:]
             bad_epochs = 0
         else:
             bad_epochs += 1
         if scheduler is not None: scheduler.step()
         save(epoch+1,0)
         print('epoch',epoch+1,'step',step,'macro_f1',metrics['macro_f1'],flush=True)
+    if arch=='kim':
+        best_state=average_improving_checkpoints(improving_states)
     model.load_state_dict(best_state)
     prob = infer(model,va,device)
     atomic_save({'model':model.state_dict(),'config':config},out/'best.pt')
     report = evaluate(val.sentiment.to_numpy(),prob)
-    report.update(global_step=step,train_rows=len(train),validation_rows=len(val),session_seconds=time.perf_counter()-start)
+    report.update(global_step=step,train_rows=len(train),validation_rows=len(val),session_seconds=time.perf_counter()-start,trainable_parameters=sum(p.numel() for p in model.parameters() if p.requires_grad),model_bytes=(out/'best.pt').stat().st_size)
+    if arch=='kim': report.update(checkpoint_averaging='last_five_record_improvements',averaged_checkpoints=improving_epochs,best_single_validation_macro_f1=best)
     (out/'validation_metrics.json').write_text(json.dumps(report,indent=2))
     (out/'history.json').write_text(json.dumps(history,indent=2))
     pd.DataFrame({'row_id':val.row_id.to_numpy(),'label':val.sentiment.to_numpy(),'prediction':prob.argmax(1),'p0':prob[:,0],'p1':prob[:,1],'p2':prob[:,2]}).to_csv(out/'validation_predictions.csv',index=False)
