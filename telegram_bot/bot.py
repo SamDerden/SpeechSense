@@ -4,6 +4,7 @@ from collections import deque
 from io import BytesIO
 import os
 import math
+from html import escape
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -35,11 +36,11 @@ def audio_request_timeout(duration):
 async def finish_progress(message, progress, text):
     if progress is not None:
         try:
-            await progress.edit_text(text)
+            await progress.edit_text(text, parse_mode='HTML')
             return
         except Exception as exc:
             logger.warning('BOT_PROGRESS_EDIT_FAILURE category=%s', type(exc).__name__)
-    await message.reply(text)
+    await message.answer(text, parse_mode='HTML')
     if progress is not None:
         try:
             await progress.delete()
@@ -108,10 +109,11 @@ def render_result(result):
     status=result.get('status')
     if not isinstance(status,str):
         return ERRORS['model_error']
-    if status=='ood' and result.get('text'):
-        return 'Текст: '+display_text(result['text'])+'\n\n'+ERRORS['ood']
-    if status=='service_unavailable' and isinstance(result.get('text'),str) and result['text'].strip():
-        return 'Распознанный текст: '+display_text(result['text'])+'\n\nТональность временно недоступна. Режим только расшифровки (предварительная модель ASR).'
+    text=escape(display_text(result.get('text')), quote=False)
+    if status=='ood' and text.strip():
+        return '🔎 <b>Результат анализа:</b>\n\n📝 <b>Текст:</b> '+text+'\n\n📊 <b>Тональность:</b> не определена\n<i>Сообщение вне целевого домена.</i>'
+    if status=='service_unavailable' and isinstance(result.get('text'),str) and text.strip():
+        return '🎙 <b>Результат распознавания:</b>\n\n📝 <b>Текст:</b> '+text+'\n\n📊 <b>Тональность:</b> временно недоступна'
     if status!='ok':
         return ERRORS.get(status,ERRORS['service_unavailable'])
     sentiment=result.get('sentiment')
@@ -126,8 +128,14 @@ def render_result(result):
             raise ValueError('inconsistent decision')
     except (ValueError,TypeError,KeyError):
         return ERRORS['model_error']
-    text=display_text(result.get('text'))
-    return 'Результат анализа\n\nТекст: '+text+'\nТональность: '+LABELS[sentiment]+'\nУверенность: '+f'{p[sentiment]:.1%}'+'\n\n'+'\n'.join(f'{LABELS[k]}: {p[k]:.1%}' for k in LABELS)
+    icon={'positive':'😊','neutral':'😐','negative':'😞'}[sentiment]
+    distribution=' · '.join(f'{name} {p[key]:.1%}' for key,name in
+                          [('positive','Позитивная'),('neutral','Нейтральная'),('negative','Негативная')])
+    return (f'{icon} <b>Результат анализа:</b>\n\n'
+            f'📝 <b>Текст:</b> {text}\n'
+            f'📊 <b>Тональность:</b> {LABELS[sentiment]}\n'
+            f'🎯 <b>Уверенность:</b> {p[sentiment]:.1%}\n\n'
+            f'<b>Распределение вероятностей</b>\n{distribution}')
 
 
 async def main():
@@ -178,7 +186,7 @@ async def main():
             processing='⏳ Обрабатываю сообщение…'
             async def notify(waiting):
                 nonlocal progress
-                progress=await message.reply('⏳ Сообщение в очереди…' if waiting else processing)
+                progress=await message.answer('⏳ Сообщение в очереди…' if waiting else processing)
             try:
                 async with queue.slot(notify):
                     if progress.text != processing:

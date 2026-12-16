@@ -69,8 +69,8 @@ def test_existing_bot_rendering():
     with TestClient(create_app(runtime())) as c:
         result=c.post('/v1/predict/text',json={'text':'Спасибо [за] *заказ*'}).json()
     reply=render_result(result)
-    assert 'Нейтральная: 40.0%' in reply and 'Позитивная: 50.0%' in reply and 'Негативная: 10.0%' in reply
-    assert 'Тональность: Нейтральная' in reply
+    assert 'Нейтральная 40.0%' in reply and 'Позитивная 50.0%' in reply and 'Негативная 10.0%' in reply
+    assert '<b>Тональность:</b> Нейтральная' in reply
     assert 'Спасибо [за] *заказ*' in reply
     assert 'недоступен' in render_result({'status':'service_unavailable'})
     assert 'Ошибка модели' in render_result({'status':'ok','sentiment':'positive','probabilities':{'positive':1}})
@@ -189,7 +189,7 @@ def test_bot_reply_utf16_limit_and_invalid_response():
     data={'status':'ok','text':'😀'*4000,'sentiment':'positive','sentiment_id':1,'confidence':.7,'probabilities':{'neutral':.2,'positive':.7,'negative':.1}}
     reply=bot.render_result(data)
     assert len(reply.encode('utf-16-le'))//2<=4096 and '[сокращено]' in reply
-    assert 'Позитивная: 70.0%' in reply
+    assert 'Позитивная 70.0%' in reply
     for bad in (None,{'status':[]},{**data,'sentiment':[]}):
         assert bot.render_result(bad)==bot.ERRORS['model_error']
 
@@ -335,12 +335,16 @@ def test_progress_is_replaced_and_fallback_cleans_up():
     async def scenario():
         events=[]
         class Message:
-            async def reply(self,text): events.append(('reply',text))
+            async def answer(self,text,parse_mode=None):
+                assert parse_mode=='HTML'
+                events.append(('reply',text))
         class Progress:
-            async def edit_text(self,text): events.append(('edit',text))
+            async def edit_text(self,text,parse_mode=None):
+                assert parse_mode=='HTML'
+                events.append(('edit',text))
             async def delete(self): events.append(('delete',None))
         class Broken(Progress):
-            async def edit_text(self,text): raise RuntimeError('edit failed')
+            async def edit_text(self,text,parse_mode=None): raise RuntimeError('edit failed')
         await finish_progress(Message(),Progress(),'result')
         assert events==[('edit','result')]
         events.clear()
@@ -350,3 +354,23 @@ def test_progress_is_replaced_and_fallback_cleans_up():
     assert audio_request_timeout(3)==60
     assert 129 < audio_request_timeout(107) < 200
     assert audio_request_timeout(600)==300
+
+
+def test_bot_html_partial_and_ood_are_safe_and_honest():
+    from telegram_bot.bot import render_result
+    from html import unescape
+    import re
+    original='<b>текст</b> & <script> 😀'
+    partial=render_result({'status':'service_unavailable','text':original})
+    assert '🎙 <b>Результат распознавания:</b>' in partial
+    assert '&lt;b&gt;текст&lt;/b&gt; &amp; &lt;script&gt;' in partial
+    assert '<b>Тональность:</b> временно недоступна' in partial
+    assert 'Уверенность' not in partial and 'предварительная' not in partial
+    ood=render_result({'status':'ood','text':original})
+    assert '<b>Тональность:</b> не определена' in ood
+    assert 'Уверенность' not in ood
+    assert '&lt;script&gt;' in ood
+    large=render_result({'status':'service_unavailable','text':'<&😀'*4000})
+    plain=unescape(re.sub(r'</?(?:b|i)>','',large))
+    assert len(plain.encode('utf-16-le'))//2 <=4096
+    assert '[сокращено]' in plain
