@@ -1,0 +1,25 @@
+name: Проверка кандидата протокола V2
+on:
+  push:
+    branches: [main]
+    paths: ['src/dataset_v2.py', '.github/workflows/data-v2.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify-data:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pandas==2.2.3 numpy==2.3.5 gdown
+      - run: python data/download_dataset.py
+      - run: python src/dataset_v2.py --data data/merged_sentiment_dataset.csv.gz --out "$RUNNER_TEMP/v2"
+      - name: Проверка зафиксированного разбиения
+        run: |
+          echo "6b77c12be084d73049717be709bfd10f60c002f55945a46cce53842a9ac74f61  $RUNNER_TEMP/v2/split_manifest.csv" | sha256sum -c -
+      - if: always()
+        run: rm -f data/merged_sentiment_dataset.csv.gz; rm -rf "$RUNNER_TEMP/v2"
