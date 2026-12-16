@@ -1,0 +1,48 @@
+name: Приёмка оптимизации Whisper на одном CPU
+on:
+  push:
+    branches: ['fix/runtime-asr-cpu']
+    paths:
+      - '.github/workflows/asr-cpu-benchmark.yml'
+      - 'tests/benchmark_asr.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends espeak-ng
+      - name: Подготовка синтетической русской речи
+        run: |
+          mkdir -p /tmp/asr-bench
+          python - <<'PY'
+          import json,subprocess,wave
+          from pathlib import Path
+          phrases=["Сегодня хороший день. Мне очень понравилась встреча.",
+                   "Вчера мы обсуждали проект. Мне нужно проверить документы и отправить сообщение коллегам. Пожалуйста, напомни мне об этом завтра."]
+          rows=[]
+          for i,text in enumerate(phrases):
+              path=f"/tmp/asr-bench/sample-{i}.wav"
+              subprocess.run(["espeak-ng","-v","ru","-s","145","-w",path,text],check=True)
+              with wave.open(path) as f: duration=f.getnframes()/f.getframerate()
+              rows.append({"path":f"/bench/sample-{i}.wav","reference":text,"seconds":duration})
+          Path("/tmp/asr-bench/fixture.json").write_text(json.dumps(rows,ensure_ascii=False))
+          PY
+          chmod -R a+rX /tmp/asr-bench
+      - run: docker build -f server/Dockerfile -t speechsense-asr-benchmark .
+      - name: Проверка исходных весов, конвертация и сравнение
+        run: |
+          mkdir -p /tmp/asr-models
+          chmod 777 /tmp/asr-models
+          docker run --rm --cpus=1 --memory=3g -e OMP_NUM_THREADS=1 -e MKL_NUM_THREADS=1 -e TOKENIZERS_PARALLELISM=false -v /tmp/asr-bench:/bench:ro -v /tmp/asr-models:/models -v "$PWD/tests/benchmark_asr.py:/app/benchmark_asr.py:ro" --entrypoint sh speechsense-asr-benchmark -ec '
+            mkdir /models/source /models/optimized
+            python -m server.install_asr --stage /models/source
+            source_sha=$(sha256sum /models/source/manifest.json | cut -d" " -f1)
+            test "$source_sha" = "93c21ba6b8c6944bc5e9835daf0448a86a51e8eccd93592ade4632c9a0e976a2"
+            python -m server.asr_cpu --source /models/source --stage /models/optimized --source-sha "$source_sha"
+            optimized_sha=$(sha256sum /models/optimized/manifest.json | cut -d" " -f1)
+            python /app/benchmark_asr.py --source /models/source --source-sha "$source_sha" --optimized /models/optimized --optimized-sha "$optimized_sha" --fixture /bench/fixture.json
+          '
