@@ -244,7 +244,7 @@ def load_runtime():
     if not 0<=threshold<=1:
         raise ValueError('Invalid OOD threshold')
     import torch
-    from transformers import AutoConfig, AutoTokenizer, AutoModelForSequenceClassification, pipeline
+    from transformers import AutoConfig, AutoTokenizer, AutoModelForSequenceClassification
     cfg=AutoConfig.from_pretrained(model_dir,local_files_only=True)
     if cfg.num_labels!=3 or tuple(cfg.id2label[i].lower() for i in range(3))!=LABELS:
         raise ValueError('Invalid model label order')
@@ -267,20 +267,34 @@ def load_runtime():
         if ood_rule_reason(text,rules,vocabulary) is not None:
             return True
         return float(clf.predict_proba(vec.transform([text]))[0,1])>threshold
-    asr=None
-    asr_dir=os.environ.get('SPEECHSENSE_ASR_DIR')
-    if asr_dir and Path(asr_dir).is_dir():
-        try:
-            verify_model_manifest(asr_dir,os.environ.get('SPEECHSENSE_ASR_MANIFEST_SHA256'),kind='asr')
-            recognizer=pipeline('automatic-speech-recognition',model=asr_dir,device=0 if device.type=='cuda' else -1,chunk_length_s=30,model_kwargs={'local_files_only':True,'use_safetensors':True})
-            def asr(path):
-                with TemporaryDirectory(prefix='speechsense-decoded-') as tmp:
-                    decoded=decode_audio(path,Path(tmp)/'decoded.wav')
-                    return recognizer(str(decoded),generate_kwargs={'language':'russian','task':'transcribe'})['text'].strip()
-        except Exception:
-            logger.warning('ASR artifact initialization failed; audio unavailable')
-            asr=None
-    return Runtime(sentiment,ood,version,asr,thresholds)
+    return Runtime(sentiment,ood,version,None,thresholds)
+
+
+def load_asr():
+    """Load independently; a missing sentiment/OOD bundle must not hide ASR readiness."""
+    directory=os.environ.get('SPEECHSENSE_ASR_DIR')
+    digest=os.environ.get('SPEECHSENSE_ASR_MANIFEST_SHA256')
+    if not directory or not digest or not Path(directory).is_dir():
+        return None
+    verify_model_manifest(directory,digest,kind='asr')
+    import numpy as np
+    import torch
+    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor, pipeline
+    device=0 if torch.cuda.is_available() else -1
+    model=AutoModelForSpeechSeq2Seq.from_pretrained(
+        directory,local_files_only=True,use_safetensors=True,trust_remote_code=False).eval()
+    processor=AutoProcessor.from_pretrained(directory,local_files_only=True,trust_remote_code=False)
+    recognizer=pipeline('automatic-speech-recognition',model=model,
+        tokenizer=processor.tokenizer,feature_extractor=processor.feature_extractor,
+        device=device,chunk_length_s=30)
+    def asr(path):
+        with TemporaryDirectory(prefix='speechsense-decoded-') as tmp:
+            decoded=decode_audio(path,Path(tmp)/'decoded.wav')
+            with wave.open(str(decoded),'rb') as audio:
+                samples=np.frombuffer(audio.readframes(audio.getnframes()),dtype='<i2').astype(np.float32)/32768
+            return recognizer({'raw':samples,'sampling_rate':16000},
+                generate_kwargs={'language':'russian','task':'transcribe'})['text'].strip()
+    return asr
 
 
 def audio_signature(header):
@@ -322,8 +336,16 @@ def create_app(runtime=None):
             logger.warning('Model initialization failed; service not ready')
             app.state.runtime=None
         r = app.state.runtime
+        app.state.asr=r.asr if r is not None else None
+        if runtime is None:
+            try:
+                app.state.asr=await run_in_threadpool(load_asr)
+            except Exception:
+                logger.warning('ASR artifact initialization failed; audio unavailable')
+        app.state.asr_only_enabled=os.environ.get('SPEECHSENSE_ASR_ONLY_ENABLED','0')=='1'
         readiness.labels("text").set(int(r is not None))
-        readiness.labels("audio").set(int(r is not None and r.asr is not None))
+        readiness.labels("asr").set(int(app.state.asr is not None))
+        readiness.labels("audio").set(int(r is not None and app.state.asr is not None))
         if r is not None: model_info.labels(r.model_version).set(1)
         yield
     app=FastAPI(title='SpeechSense',version='1.0',lifespan=lifespan)
@@ -372,7 +394,11 @@ def create_app(runtime=None):
     @app.get('/ready')
     def ready():
         r=app.state.runtime
-        return JSONResponse(status_code=200 if r is not None and r.asr is not None else 503,content={'ready':r is not None and r.asr is not None,'text_ready':r is not None,'audio_ready':r is not None and r.asr is not None})
+        asr_ready=app.state.asr is not None
+        ready=r is not None and asr_ready
+        return JSONResponse(status_code=200 if ready else 503,content={'ready':ready,
+            'text_ready':r is not None,'audio_ready':ready,'asr_ready':asr_ready,
+            'asr_only_available':r is None and asr_ready and app.state.asr_only_enabled})
     @app.post('/v1/predict/text',response_model=Result)
     async def predict_text(data:TextInput):
         rid=uuid4().hex
@@ -393,7 +419,8 @@ def create_app(runtime=None):
             if not data or len(data)>MAX_AUDIO or not audio_signature(data[:16]):
                 return recorded(response('invalid_input',rid,413 if len(data)>MAX_AUDIO else 422))
             r=app.state.runtime
-            if r is None or r.asr is None:
+            asr=app.state.asr
+            if asr is None or (r is None and not app.state.asr_only_enabled):
                 return recorded(response('service_unavailable',rid,503))
             with TemporaryDirectory(prefix='speechsense-') as tmp:
                 path=Path(tmp)/'input.audio'
@@ -405,13 +432,15 @@ def create_app(runtime=None):
                 try:
                     started = time.perf_counter()
                     try:
-                        text=await run_in_threadpool(r.asr,str(path))
+                        text=await run_in_threadpool(asr,str(path))
                     except Exception:
                         return recorded(response('asr_error',rid,422))
                     finally:
                         stages.labels('asr').observe(time.perf_counter()-started)
                     if not isinstance(text,str) or not text.strip():
                         return recorded(response('asr_error',rid,422))
+                    if r is None:
+                        return recorded(response('service_unavailable',rid,503,text=text[:MAX_TEXT]))
                     return recorded(await run_in_threadpool(classify,r,text,rid,stages))
                 finally:
                     app.state.lock.release()

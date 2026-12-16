@@ -38,6 +38,8 @@ def render_result(result):
         return ERRORS['model_error']
     if status=='ood' and result.get('text'):
         return 'Текст: '+display_text(result['text'])+'\n\n'+ERRORS['ood']
+    if status=='service_unavailable' and isinstance(result.get('text'),str) and result['text'].strip():
+        return 'Распознанный текст: '+display_text(result['text'])+'\n\nТональность временно недоступна. Режим только расшифровки (предварительная модель ASR).'
     if status!='ok':
         return ERRORS.get(status,ERRORS['service_unavailable'])
     sentiment=result.get('sentiment')
