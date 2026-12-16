@@ -220,6 +220,22 @@ def ood_rule_reason(text,rules,vocabulary):
     return None
 
 
+def load_asr_recognizer(directory, expected_sha, device):
+    """Load only the checked local Whisper bundle; no implicit remote config."""
+    verify_model_manifest(directory, expected_sha, kind="asr")
+    from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor, pipeline
+    directory = str(directory)
+    processor = AutoProcessor.from_pretrained(directory, local_files_only=True, trust_remote_code=False)
+    model = AutoModelForSpeechSeq2Seq.from_pretrained(
+        directory, local_files_only=True, trust_remote_code=False, use_safetensors=True
+    ).eval()
+    return pipeline(
+        "automatic-speech-recognition", model=model, tokenizer=processor.tokenizer,
+        feature_extractor=processor.feature_extractor,
+        device=0 if device.type == "cuda" else -1, chunk_length_s=30,
+    )
+
+
 def load_runtime():
     model_dir=os.environ.get('SPEECHSENSE_MODEL_DIR')
     ood_path=os.environ.get('SPEECHSENSE_OOD_PATH')
@@ -244,7 +260,7 @@ def load_runtime():
     if not 0<=threshold<=1:
         raise ValueError('Invalid OOD threshold')
     import torch
-    from transformers import AutoConfig, AutoTokenizer, AutoModelForSequenceClassification, pipeline
+    from transformers import AutoConfig, AutoTokenizer, AutoModelForSequenceClassification
     cfg=AutoConfig.from_pretrained(model_dir,local_files_only=True)
     if cfg.num_labels!=3 or tuple(cfg.id2label[i].lower() for i in range(3))!=LABELS:
         raise ValueError('Invalid model label order')
@@ -271,8 +287,7 @@ def load_runtime():
     asr_dir=os.environ.get('SPEECHSENSE_ASR_DIR')
     if asr_dir and Path(asr_dir).is_dir():
         try:
-            verify_model_manifest(asr_dir,os.environ.get('SPEECHSENSE_ASR_MANIFEST_SHA256'),kind='asr')
-            recognizer=pipeline('automatic-speech-recognition',model=asr_dir,device=0 if device.type=='cuda' else -1,chunk_length_s=30,model_kwargs={'local_files_only':True,'use_safetensors':True})
+            recognizer=load_asr_recognizer(asr_dir,os.environ.get('SPEECHSENSE_ASR_MANIFEST_SHA256'),device)
             def asr(path):
                 with TemporaryDirectory(prefix='speechsense-decoded-') as tmp:
                     decoded=decode_audio(path,Path(tmp)/'decoded.wav')

@@ -41,3 +41,37 @@ def test_copy_checks_both_digest_types(tmp_path):
 def test_bad_stream_rejected(tmp_path, data, spec):
     with pytest.raises(ValueError):
         copy_verified(io.BytesIO(data), tmp_path/"bad", spec, time.monotonic()+2)
+
+
+def test_asr_explicit_local_loader(monkeypatch, tmp_path):
+    import sys
+    from types import SimpleNamespace
+    import server.app as app
+    calls = {}
+    model = SimpleNamespace()
+    model.eval = lambda: model
+    processor = SimpleNamespace(tokenizer=object(), feature_extractor=object())
+    def fake_model(path, **kw):
+        calls["model"] = (path, kw)
+        return model
+    def fake_processor(path, **kw):
+        calls["processor"] = (path, kw)
+        return processor
+    def fake_pipeline(task, **kw):
+        calls["pipeline"] = (task, kw)
+        return "recognizer"
+    monkeypatch.setitem(sys.modules, "transformers", SimpleNamespace(
+        AutoModelForSpeechSeq2Seq=SimpleNamespace(from_pretrained=fake_model),
+        AutoProcessor=SimpleNamespace(from_pretrained=fake_processor),
+        pipeline=fake_pipeline,
+    ))
+    monkeypatch.setattr(app, "verify_model_manifest", lambda *args, **kw: calls.update(verified=(args, kw)))
+    assert app.load_asr_recognizer(tmp_path, "digest", SimpleNamespace(type="cpu")) == "recognizer"
+    assert calls["verified"][1]["kind"] == "asr"
+    assert calls["model"][1] == dict(local_files_only=True, trust_remote_code=False, use_safetensors=True)
+    assert calls["processor"][1] == dict(local_files_only=True, trust_remote_code=False)
+    assert calls["pipeline"][1]["model"] is model
+    assert calls["pipeline"][1]["tokenizer"] is processor.tokenizer
+    assert calls["pipeline"][1]["feature_extractor"] is processor.feature_extractor
+    assert calls["pipeline"][1]["device"] == -1
+    assert "model_kwargs" not in calls["pipeline"][1]
