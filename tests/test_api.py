@@ -181,7 +181,7 @@ def test_ood_transcript_and_no_fictitious_probabilities():
     from telegram_bot import bot
     reply=bot.render_result({'status':'ood','text':'Распознанное сообщение','probabilities':None})
     assert 'Распознанное сообщение' in reply and 'вне целевого домена' in reply
-    assert 'Уверенность' not in reply and 'Тональность:' not in reply
+    assert 'Уверенность' not in reply and '<b>Тональность:</b> не определена' in reply
 
 
 def test_bot_reply_utf16_limit_and_invalid_response():
@@ -228,7 +228,7 @@ def test_independent_asr_is_not_implicit_demo(monkeypatch):
         assert result.status_code==503 and d['text']=='Проверочная расшифровка'
         assert d['probabilities'] is None and d['sentiment'] is None and d['confidence'] is None
         reply=render_result(d)
-        assert 'Проверочная расшифровка' in reply and 'Тональность временно недоступна' in reply
+        assert 'Проверочная расшифровка' in reply and '<b>Тональность:</b> временно недоступна' in reply
         assert c.post('/v1/predict/text',json={'text':'Спасибо'}).status_code==503
         assert 'speechsense_model_ready{kind="asr"} 1.0' in c.get('/metrics').text
 
