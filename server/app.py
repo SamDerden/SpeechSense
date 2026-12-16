@@ -34,6 +34,11 @@ MAX_REQUEST_WAIT_SECONDS = 15
 request_started = ContextVar('speechsense_request_started',default=None)
 logger = logging.getLogger(__name__)
 logger.setLevel(logging.INFO)
+# Uvicorn's default config has no root handler; retain pytest caplog propagation.
+if not logger.hasHandlers():
+    handler = logging.StreamHandler()
+    handler.setFormatter(logging.Formatter('%(message)s'))
+    logger.addHandler(handler)
 
 
 class TextInput(BaseModel):
