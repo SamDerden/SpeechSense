@@ -25,7 +25,8 @@ MODELS = {
     "large": "sberbank-ai/ruRoberta-large",
 }
 
-from dataset import clean, splits, verify_splits, EXPECTED_SHA
+from dataset import clean, splits, verify_splits, EXPECTED_SHA, data_protocol, protocol_fields
+from parameter_report import parameter_report
 from classical_runner import sample
 from transformer_heads import make_model, load_model
 from evaluation import evaluate
@@ -169,7 +170,7 @@ def main():
         raise ValueError("Pause probe is restricted to single-stage smoke runs")
     train,val,test = splits(args.data)
     base_manifest = verify_splits((train,val,test))
-    forbidden_controls = set(val.text.str.casefold()) | set(test.text.str.casefold())
+    forbidden_controls = set(val.text.str.casefold()) | set(test.text.str.casefold()) if data_protocol()=='V1' else set()
     if args.smoke:
         train,val = sample(train,300),sample(val,90)
     out = Path(args.out)
@@ -181,6 +182,7 @@ def main():
     for key in ("export_teacher","teacher_only","verify_only","pause_after"):
         config.pop(key)
     config["source_sha256"] = EXPECTED_SHA
+    config.update(protocol_fields())
     config["base_manifest"] = base_manifest
     config["train_order_sha256"] = hashlib.sha256(json.dumps(train.row_id.tolist()).encode()).hexdigest()
     config["validation_order_sha256"] = hashlib.sha256(json.dumps(val.row_id.tolist()).encode()).hexdigest()
@@ -239,8 +241,16 @@ def main():
         forbidden.update(train.text.str.casefold())
         extra["text"] = extra.text.map(clean)
         extra = extra[extra.text.str.len()>=10].copy()
-        extra["key"] = extra.text.str.casefold()
+        if data_protocol()=="V2":
+            from dataset_v2 import norm
+            extra["key"]=extra.text.map(norm)
+            forbidden=set(train.text.map(norm))
+        else:
+            extra["key"] = extra.text.str.casefold()
         extra = extra[~extra.key.isin(forbidden)].drop_duplicates("key").copy()
+        if data_protocol()=="V2":
+            controls=set(val.text.map(norm))|set(test.text.map(norm))
+            if set(extra.key)&controls: raise ValueError("Generated text overlaps holdout; reject entire run without tuning")
         if extra.empty: raise ValueError("No valid augmented examples")
         extra["row_id"] = ["aug:"+hashlib.sha256(t.encode()).hexdigest() for t in extra.text]
         extra.to_csv(out/"augmentation_effective.csv",index=False)
@@ -271,6 +281,10 @@ def main():
         label_smoothing_factor=.1 if args.technique=="smoothing" else 0.,
         max_grad_norm=.5 if args.technique=="clipping" else 1.,
         remove_unused_columns=False,seed=args.seed,report_to=[],logging_steps=1 if args.smoke else 50)
+    if not (args.verify_only or args.teacher_only):
+        actual=parameter_report(model)
+        actual.update(pretrained_checkpoint=MODELS[args.model],revision=args.revision,architecture=model.__class__.__name__,learning_rate=ta.learning_rate,batch_size=ta.per_device_train_batch_size,effective_batch_size=ta.per_device_train_batch_size*ta.gradient_accumulation_steps*ta.world_size,optimizer=str(ta.optim),scheduler=str(ta.lr_scheduler_type),weight_decay=ta.weight_decay,max_sequence_length=args.max_length,epochs=ta.num_train_epochs,max_steps=ta.max_steps,early_stopping_patience=2,seed=args.seed,device=str(ta.device),amp=bool(ta.fp16 or ta.bf16),checkpoint_selection="validation macro-F1")
+        (out/"parameter_report.json").write_text(json.dumps(actual,indent=2))
     pad = DataCollatorWithPadding(tok)
     def collate(features):
         features = [dict(f) for f in features]
@@ -405,7 +419,7 @@ def main():
     trainer.save_model(str(out/"best"))
     tok.save_pretrained(out/"best")
     import psutil
-    resources={"session_seconds":time.perf_counter()-started,"parameter_count":sum(p.numel() for p in trainer.model.parameters()),"model_bytes":sum(p.stat().st_size for p in (out/"best").rglob("*") if p.is_file()),"rss_bytes":psutil.Process().memory_info().rss,"peak_cuda_allocated_bytes":torch.cuda.max_memory_allocated() if torch.cuda.is_available() else None}
+    resources={"session_seconds":time.perf_counter()-started,"parameter_count":sum(p.numel() for p in trainer.model.parameters()),"trainable_parameters":sum(p.numel() for p in trainer.model.parameters() if p.requires_grad),"frozen_parameters":sum(p.numel() for p in trainer.model.parameters() if not p.requires_grad),"model_bytes":sum(p.stat().st_size for p in (out/"best").rglob("*") if p.is_file()),"rss_bytes":psutil.Process().memory_info().rss,"peak_cuda_allocated_bytes":torch.cuda.max_memory_allocated() if torch.cuda.is_available() else None}
     (out/"resources.json").write_text(json.dumps(resources,indent=2))
     for name,frame,ds in [("validation",val,va)]+([("test",test,encode(test))] if args.test else []):
         inference_start=time.perf_counter()

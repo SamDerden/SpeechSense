@@ -72,13 +72,14 @@ def optuna_model(train, smoke=False):
     """Historical TPE search. Explicit OvR preserves multiclass liblinear on sklearn 1.8."""
     import optuna
     from sklearn.multiclass import OneVsRestClassifier
-    from sklearn.model_selection import StratifiedKFold, cross_val_score
+    from sklearn.model_selection import StratifiedKFold, StratifiedGroupKFold, cross_val_score
     subset = train if len(train) <= 30000 else train_test_split(train, train_size=30000, stratify=train.sentiment, random_state=42)[0]
     def build(params):
         return Pipeline([('vector', TfidfVectorizer(token_pattern=r'\S+', ngram_range=(1,params['ngram_max']), min_df=params['min_df'], sublinear_tf=params['sublinear_tf'], max_features=100000)), ('model', OneVsRestClassifier(LogisticRegression(C=params['C'], penalty=params['penalty'], solver='liblinear', class_weight=params['class_weight'], max_iter=1000, random_state=42)))])
     def objective(trial):
         params = dict(C=trial.suggest_float('C',1e-2,1e1,log=True), penalty=trial.suggest_categorical('penalty',['l1','l2']), sublinear_tf=trial.suggest_categorical('sublinear_tf',[True,False]), ngram_max=trial.suggest_int('ngram_max',1,2), min_df=trial.suggest_int('min_df',3,10), class_weight=trial.suggest_categorical('class_weight',[None,'balanced']))
-        return cross_val_score(build(params), subset.text, subset.sentiment, cv=StratifiedKFold(n_splits=3,shuffle=True,random_state=42), scoring='f1_macro', n_jobs=1, error_score='raise').mean()
+        cv=StratifiedGroupKFold(n_splits=3,shuffle=True,random_state=42).split(subset.text,subset.sentiment,subset.group_id) if 'group_id' in subset else StratifiedKFold(n_splits=3,shuffle=True,random_state=42)
+        return cross_val_score(build(params), subset.text, subset.sentiment, cv=cv, scoring='f1_macro', n_jobs=1, error_score='raise').mean()
     study = optuna.create_study(direction='maximize',sampler=optuna.samplers.TPESampler(seed=42))
     study.optimize(objective,n_trials=2 if smoke else 15)
     return build(study.best_params), {'best_params':study.best_params,'cv_macro_f1':study.best_value,'trials':len(study.trials)}
@@ -95,12 +96,12 @@ def atomic_json(path, value):
 
 
 def experiment_config(train,val,smoke,name):
-    from dataset import EXPECTED_SHA
+    from dataset import EXPECTED_SHA, protocol_fields
     versions={k:importlib.metadata.version(k) for k in ("scikit-learn","numpy","pandas")}
     if name.startswith("fasttext_"): versions["fasttext-wheel"]=importlib.metadata.version("fasttext-wheel")
     def rows(frame):
         return hashlib.sha256(json.dumps(list(zip(frame.row_id.tolist(),frame.sentiment.astype(int).tolist())),separators=(",",":")).encode()).hexdigest()
-    return {"name":name,"smoke":bool(smoke),"source_sha256":EXPECTED_SHA,"train_rows":len(train),"validation_rows":len(val),
+    return {"name":name,"smoke":bool(smoke),"source_sha256":EXPECTED_SHA,**protocol_fields(),"train_rows":len(train),"validation_rows":len(val),
             "train_order_sha256":rows(train),"validation_order_sha256":rows(val),"runner_sha256":sha(__file__),"versions":versions}
 
 
@@ -155,6 +156,9 @@ def run(train, val, out, smoke=False, only=None, resume=False):
             continue
         search=None
         if name=='optuna': model,search=optuna_model(train,smoke)
+        if isinstance(model,CalibratedClassifierCV) and 'group_id' in train:
+            from sklearn.model_selection import StratifiedGroupKFold
+            model.cv=list(StratifiedGroupKFold(n_splits=model.cv,shuffle=True,random_state=42).split(train.text,train.sentiment,train.group_id))
         start = time.perf_counter()
         model.fit(train.text, train.sentiment)
         elapsed = time.perf_counter() - start

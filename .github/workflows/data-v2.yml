@@ -2,7 +2,7 @@ name: Проверка кандидата протокола V2
 on:
   push:
     branches: [main]
-    paths: ['src/dataset_v2.py', '.github/workflows/data-v2.yml']
+    paths: ['src/dataset_v2.py', 'src/dataset_v2_loader.py', 'src/dataset.py', '.github/workflows/data-v2.yml']
   workflow_dispatch:
 permissions:
   contents: read
@@ -15,11 +15,28 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
-      - run: python -m pip install pandas==2.2.3 numpy==2.3.5 gdown
+      - run: python -m pip install pandas==2.2.3 numpy==2.3.5 scikit-learn==1.8.0 gdown
       - run: python data/download_dataset.py
       - run: python src/dataset_v2.py --data data/merged_sentiment_dataset.csv.gz --out "$RUNNER_TEMP/v2"
       - name: Проверка зафиксированного разбиения
         run: |
           echo "6b77c12be084d73049717be709bfd10f60c002f55945a46cce53842a9ac74f61  $RUNNER_TEMP/v2/split_manifest.csv" | sha256sum -c -
+      - name: Проверка общего загрузчика и отказа при повреждении манифеста
+        env:
+          PYTHONPATH: src
+          SPEECHSENSE_DATA_PROTOCOL: V2
+        run: |
+          export SPEECHSENSE_V2_MANIFEST="$RUNNER_TEMP/v2/split_manifest.csv"
+          python - <<'PY'
+          import os
+          from dataset import splits,verify_splits
+          p='data/merged_sentiment_dataset.csv.gz'
+          parts=splits(p)
+          print(verify_splits(parts))
+          os.environ['SPEECHSENSE_V2_MANIFEST'] += '.invalid'
+          try: splits(p)
+          except (ValueError,FileNotFoundError): print('INVALID_MANIFEST_REJECTED')
+          else: raise AssertionError('Invalid manifest accepted')
+          PY
       - if: always()
         run: rm -f data/merged_sentiment_dataset.csv.gz; rm -rf "$RUNNER_TEMP/v2"

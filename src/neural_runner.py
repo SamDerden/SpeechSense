@@ -16,7 +16,7 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 from torch.utils.data import DataLoader, TensorDataset
-from dataset import splits, EXPECTED_SHA
+from dataset import splits, EXPECTED_SHA, protocol_fields, data_protocol
 from classical_runner import sample
 from evaluation import evaluate
 
@@ -212,7 +212,7 @@ def main():
     torch.manual_seed(42)
     device = torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     train,val,test = splits(a.data)
-    forbidden=set(val.text.str.casefold())|set(test.text.str.casefold())
+    forbidden=set(val.text.str.casefold())|set(test.text.str.casefold()) if data_protocol()=='V1' else set()
     if a.smoke:
         train,val = sample(train,300),sample(val,90)
     arch,emb,loss_kind,aug,drop=EXPERIMENTS[a.experiment]
@@ -226,7 +226,13 @@ def main():
         forbidden={lemmatize(t) for t in forbidden}
         train=train.assign(text=train.text.map(lemmatize));val=val.assign(text=val.text.map(lemmatize))
     vocab = vocabulary(train.text)
-    if aug: train=augment_delete(train,forbidden,aug)
+    if aug:
+        train=augment_delete(train,forbidden,aug)
+        if data_protocol()=='V2':
+            from dataset_v2 import norm
+            controls=set(val.text.map(norm))|set(test.text.map(norm))
+            generated=train[train.row_id.astype(str).str.startswith('aug:')]
+            if set(generated.text.map(norm))&controls: raise ValueError('Generated text overlaps holdout; reject entire run without tuning')
     asset=Path(a.embedding or os.environ.get('SPEECHSENSE_'+emb.upper()+'_PATH','')) if emb in ('navec','fasttext') else None
     asset_hash=None
     if asset is not None:
@@ -260,7 +266,7 @@ def main():
             alpha=torch.tensor([1.5,.75,1.],device=y.device)[y]
             return (-alpha*(1-logp.exp())**gamma*logp).mean()
         return F.cross_entropy(logits,y,weight=weight if loss_kind in ('weighted','mild') else None,label_smoothing=.05 if arch=='kim' else 0.)
-    config = {'architecture':arch,'experiment':a.experiment,'embedding':emb,'embedding_sha256':asset_hash,'embedding_dim':dim,'dropout':drop,'max_len':max_len,'loss':loss_kind,'augmentation':aug,'source_sha256':EXPECTED_SHA,'train_rows':len(train),'validation_rows':len(val),'train_order_sha256':digest(train.row_id.tolist()),'validation_order_sha256':digest(val.row_id.tolist()),'vocab_sha256':digest(vocab),'code_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),'torch':str(torch.__version__),'numpy':np.__version__,'device':device.type,'seed':42,'epochs':epochs,'batch':batch,'lr':5e-4,'weight_decay':wd,'smoke':a.smoke}
+    config = {'architecture':arch,'experiment':a.experiment,'embedding':emb,'embedding_sha256':asset_hash,'embedding_dim':dim,'dropout':drop,'max_len':max_len,'loss':loss_kind,'augmentation':aug,'source_sha256':EXPECTED_SHA,**protocol_fields(),'train_rows':len(train),'validation_rows':len(val),'train_order_sha256':digest(train.row_id.tolist()),'validation_order_sha256':digest(val.row_id.tolist()),'vocab_sha256':digest(vocab),'code_sha256':hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),'torch':str(torch.__version__),'numpy':np.__version__,'device':device.type,'seed':42,'epochs':epochs,'batch':batch,'lr':5e-4,'weight_decay':wd,'smoke':a.smoke}
     checkpoint = out/'checkpoint.pt'
     if a.verify_only:
         state=torch.load(out/'best.pt',map_location='cpu',weights_only=True)

@@ -1,4 +1,5 @@
 import re
+import os
 import hashlib
 import unicodedata
 from itertools import combinations
@@ -20,7 +21,24 @@ def clean(x):
     return re.sub(r'\s+', ' ', x).strip()
 
 
+def data_protocol():
+    value=os.environ.get('SPEECHSENSE_DATA_PROTOCOL','V1')
+    if value not in ('V1','V2'): raise ValueError('Unknown data protocol')
+    return value
+
+
+def protocol_fields():
+    value=data_protocol()
+    if value=='V2':
+        from dataset_v2_loader import MANIFEST_SHA
+        return {'data_protocol':value,'split_manifest_sha256':MANIFEST_SHA}
+    return {'data_protocol':value}
+
+
 def verify_splits(parts):
+    if data_protocol()=='V2':
+        from dataset_v2_loader import verify
+        return verify(parts)
     result = {}
     seen = set()
     keys = set()
@@ -38,6 +56,11 @@ def verify_splits(parts):
 
 
 def splits(path):
+    if data_protocol()=='V2':
+        from dataset_v2_loader import load
+        manifest=os.environ.get('SPEECHSENSE_V2_MANIFEST')
+        if not manifest: raise ValueError('SPEECHSENSE_V2_MANIFEST is required for V2')
+        return load(path,manifest)
     with open(path, 'rb') as f:
         if hashlib.file_digest(f, 'sha256').hexdigest() != EXPECTED_SHA:
             raise ValueError('Source dataset SHA-256 mismatch')
@@ -126,7 +149,7 @@ def export_splits(path, out):
         frame[['row_id','text','sentiment']].to_csv(tmp,index=False)
         tmp.replace(out/(name+'.csv'))
     tmp=out/'manifest.tmp'
-    tmp.write_text(json.dumps({'source_sha256':EXPECTED_SHA,'csv_sha256':EXPECTED_CSV_SHA,'preprocessing_version':1,'splits':verify_splits(parts)}, indent=2))
+    tmp.write_text(json.dumps({'source_sha256':EXPECTED_SHA,'csv_sha256':EXPECTED_CSV_SHA,'preprocessing_version':2 if data_protocol()=='V2' else 1, **protocol_fields(),'splits':verify_splits(parts)}, indent=2))
     tmp.replace(out/'manifest.json')
 
 
