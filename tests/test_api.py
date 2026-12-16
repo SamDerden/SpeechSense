@@ -202,3 +202,31 @@ def test_audio_download_buffer_is_bounded(monkeypatch):
         assert buffer.write(b'5678')==4
         with pytest.raises(bot.AudioTooLarge): buffer.write(b'9')
         assert buffer.getvalue()==b'12345678'
+
+
+def test_independent_asr_is_not_implicit_demo(monkeypatch):
+    import importlib
+    from telegram_bot.bot import render_result
+    module=importlib.import_module('server.app')
+    monkeypatch.setattr(module,'load_runtime',lambda:None)
+    monkeypatch.setattr(module,'load_asr',lambda:lambda path:'Проверочная расшифровка')
+    monkeypatch.delenv('SPEECHSENSE_ASR_ONLY_ENABLED',raising=False)
+    with TestClient(create_app()) as c:
+        ready=c.get('/ready')
+        assert ready.status_code==503 and ready.json()['asr_ready'] is True
+        assert ready.json()['asr_only_available'] is False
+        result=c.post('/v1/predict/audio',files={'file':('a.ogg',b'OggSsample','audio/ogg')})
+        assert result.status_code==503 and result.json()['text'] is None
+    monkeypatch.setenv('SPEECHSENSE_ASR_ONLY_ENABLED','1')
+    with TestClient(create_app()) as c:
+        ready=c.get('/ready')
+        assert ready.status_code==503 and ready.json()['asr_only_available'] is True
+        assert not ready.json()['audio_ready'] and not ready.json()['text_ready']
+        result=c.post('/v1/predict/audio',files={'file':('a.ogg',b'OggSsample','audio/ogg')})
+        d=result.json()
+        assert result.status_code==503 and d['text']=='Проверочная расшифровка'
+        assert d['probabilities'] is None and d['sentiment'] is None and d['confidence'] is None
+        reply=render_result(d)
+        assert 'Проверочная расшифровка' in reply and 'Тональность временно недоступна' in reply
+        assert c.post('/v1/predict/text',json={'text':'Спасибо'}).status_code==503
+        assert 'speechsense_model_ready{kind="asr"} 1.0' in c.get('/metrics').text

@@ -47,3 +47,7 @@ ASR-комплект использует format=whisper, model_version, files �
 ## Совпадение исследовательского и серверного OOD
 
 Сервер применяет сохранённые `rules` и `itos_set` из принятого артефакта 07 перед ML-классификатором, без порогов confidence/entropy (именно такой каскад оценивался в ноутбуке без sentiment-вероятностей). Старый артефакт без правил отклоняется. OOD остаётся отдельным состоянием. Для внутренних predict endpoints обязательна длина Content-Length, chunked upload отклоняется с 411 до обработки. Это осознанное ограничение защищает от неограниченного multipart body; бот отправляет запросы с известной длиной. Structured logs содержат duration_seconds, без текста. Model version metric имеет только метку загруженной версии.
+
+## Раздельная готовность ASR
+
+Whisper загружается независимо от sentiment/OOD только по доверенному manifest SHA-256, через локальные AutoModelForSpeechSeq2Seq и AutoProcessor. /ready дополнительно сообщает asr_ready и asr_only_available, сохраняя HTTP 503 до полной готовности. По умолчанию SPEECHSENSE_ASR_ONLY_ENABLED=0. При отдельном допуске предварительного режима 1 голосовое сообщение получает расшифровку и status=service_unavailable (HTTP 503), без вымышленных оценок тональности. Бот явно обозначает ограниченный режим. Это не production-приёмка и не замена OOD/sentiment.
