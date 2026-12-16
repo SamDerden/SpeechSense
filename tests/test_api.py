@@ -174,3 +174,31 @@ def test_model_version_metric_and_safe_log(caplog):
     logs=[json.loads(r.message) for r in caplog.records if r.name=="server.app" and r.message.startswith("{")]
     assert logs and logs[-1]["duration_seconds"]>=0
     assert "Секретный тестовый текст" not in caplog.text
+
+
+def test_ood_transcript_and_no_fictitious_probabilities():
+    from telegram_bot import bot
+    reply=bot.render_result({'status':'ood','text':'Распознанное сообщение','probabilities':None})
+    assert 'Распознанное сообщение' in reply and 'вне целевого домена' in reply
+    assert 'Уверенность' not in reply and 'Тональность:' not in reply
+
+
+def test_bot_reply_utf16_limit_and_invalid_response():
+    from telegram_bot import bot
+    data={'status':'ok','text':'😀'*4000,'sentiment':'positive','sentiment_id':1,'confidence':.7,'probabilities':{'neutral':.2,'positive':.7,'negative':.1}}
+    reply=bot.render_result(data)
+    assert len(reply.encode('utf-16-le'))//2<=4096 and '[сокращено]' in reply
+    assert 'Позитивная: 70.0%' in reply
+    for bad in (None,{'status':[]},{**data,'sentiment':[]}):
+        assert bot.render_result(bad)==bot.ERRORS['model_error']
+
+
+def test_audio_download_buffer_is_bounded(monkeypatch):
+    import pytest
+    from telegram_bot import bot
+    monkeypatch.setattr(bot,'MAX_AUDIO',8)
+    with bot.LimitedAudioBuffer() as buffer:
+        assert buffer.write(b'1234')==4
+        assert buffer.write(b'5678')==4
+        with pytest.raises(bot.AudioTooLarge): buffer.write(b'9')
+        assert buffer.getvalue()==b'12345678'
