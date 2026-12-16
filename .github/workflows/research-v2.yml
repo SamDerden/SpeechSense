@@ -1,0 +1,84 @@
+name: Ограниченная научная приёмка V2
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'src/research_gate.py'
+      - 'src/final_evaluation.py'
+      - 'src/run_suite.py'
+      - 'src/parameter_report.py'
+      - 'src/neural_runner.py'
+      - 'src/classical_runner.py'
+      - 'src/transformer_runner.py'
+      - 'tests/test_research_guard.py'
+      - '.github/workflows/research-v2.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  bounded:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      OPENBLAS_NUM_THREADS: '2'
+      TOKENIZERS_PARALLELISM: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -r requirements-kaggle.txt gdown
+      - run: python -m pip check
+      - run: python -m compileall -q src tests
+      - run: python -m pytest -q tests/test_core.py tests/test_hf_heads.py tests/test_research_guard.py
+      - name: Проверка отказа неавторизованного полного запуска
+        run: |
+          set -e
+          if python src/run_suite.py --mode FULL --out "$RUNNER_TEMP/unauthorized" 2>"$RUNNER_TEMP/gate.log"; then exit 1; fi
+          grep -q 'Explicit owner authorization and V2 required' "$RUNNER_TEMP/gate.log"
+      - run: python data/download_dataset.py
+      - name: Подготовка фиксированного манифеста
+        run: |
+          python src/dataset_v2.py --data data/merged_sentiment_dataset.csv.gz --out "$RUNNER_TEMP/v2"
+          echo "6b77c12be084d73049717be709bfd10f60c002f55945a46cce53842a9ac74f61  $RUNNER_TEMP/v2/split_manifest.csv" | sha256sum -c -
+      - name: Ограниченные модели на общем V2
+        env:
+          SPEECHSENSE_DATA_PROTOCOL: V2
+        run: |
+          set -euo pipefail
+          export SPEECHSENSE_V2_MANIFEST="$RUNNER_TEMP/v2/split_manifest.csv"
+          D=data/merged_sentiment_dataset.csv.gz
+          O="$RUNNER_TEMP/research"
+          python src/run_suite.py --data "$D" --out "$O" --mode PREFLIGHT
+          python src/classical_runner.py --data "$D" --out "$O/classical" --smoke --only logreg multinomial svc
+          python src/classical_runner.py --data "$D" --out "$O/classical" --smoke --only logreg multinomial svc --resume
+          python src/neural_runner.py --data "$D" --out "$O/textcnn" --smoke --experiment textcnn --stop-after 2
+          python src/neural_runner.py --data "$D" --out "$O/textcnn" --smoke --experiment textcnn --resume
+          python src/neural_runner.py --data "$D" --out "$O/textcnn" --smoke --experiment textcnn --verify-only
+          python src/neural_runner.py --data "$D" --out "$O/cnn_kim" --smoke --experiment cnn_kim
+          python src/neural_runner.py --data "$D" --out "$O/cnn_kim" --smoke --experiment cnn_kim --verify-only
+          REV="$(python -c 'from huggingface_hub import HfApi; print(HfApi().model_info("cointegrated/rubert-tiny2").sha)')"
+          python src/transformer_runner.py --data "$D" --out "$O/tiny_baseline_42" --model tiny --revision "$REV" --batch 8 --smoke
+          python src/transformer_runner.py --data "$D" --out "$O/tiny_baseline_42" --model tiny --revision "$REV" --batch 8 --smoke --verify-only
+          PYTHONPATH=src python - <<'PY'
+          import json,os
+          from pathlib import Path
+          import pandas as pd
+          from transformer_ensemble import load_predictions
+          root=Path(os.environ['RUNNER_TEMP'])/'research'
+          paths=list(root.rglob('validation_predictions.csv'))
+          assert len(paths)==6
+          expected_ids=json.loads((root/'manifest.json').read_text())['smoke_validation_ids']
+          ref,stack=load_predictions(paths)
+          assert len(ref)==90 and set(ref.row_id)==set(expected_ids)
+          m=json.loads((root/'tiny_baseline_42/parameter_report.json').read_text())
+          assert m['total_parameters']==m['trainable_parameters']+m['frozen_parameters']
+          k=json.loads((root/'cnn_kim/validation_metrics.json').read_text())
+          assert 1<=len(k['averaged_checkpoints'])<=5
+          print('V2_SMOKE_6_MODELS_COMMON_ROWS_PASS',len(ref))
+          PY
+      - if: always()
+        run: rm -f data/merged_sentiment_dataset.csv.gz; rm -rf "$RUNNER_TEMP/v2" "$RUNNER_TEMP/research"
