@@ -33,7 +33,7 @@ BASELINE = {"tiny":(64,3e-5,3),"rubert":(16,2e-5,3),"sentiment":(16,2e-5,3),"xlm
 RESUME_FORMAT = 1
 PRIVATE_TEXT_FILES = {"augmentation.csv", "augmentation_effective.csv", "error_analysis.json"}
 SAFE_RESULT_FILES = {
-    "manifest.json", "environment.json", "model_revisions.json", "suite_status.json", "suite_complete.json",
+    "manifest.json", "environment.json", "model_revisions.json", "suite_status.json", "suite_complete.json", "suite_task_results.json",
     "experiment_matrix.json", "selection.json", "distillation_comparison.json", "frozen_decision.json", "evaluation_lock.json",
     "config.json", "complete.json", "paused.json", "reload_verified.json", "augmentation_usage.json",
     "resources.json", "parameter_report.json", "history.json", "decision_policy.json", "validation_metrics.json",
@@ -178,6 +178,8 @@ def main():
     p.add_argument("--gate-approval")
     p.add_argument("--gate-approval-sha256")
     p.add_argument("--decision-sha256")
+    p.add_argument("--through-task",help="Stop after this named transformer task; prior completed blocks are reused")
+    p.add_argument("--reuse-block-results",action="store_true",help="Reuse verified transformer block outputs on the same revision and protocol")
     a = p.parse_args()
     mode = "SMOKE" if a.smoke else a.mode
     root = Path(a.out).resolve()
@@ -188,6 +190,8 @@ def main():
             raise PermissionError("Ephemeral cleanup is restricted to a dedicated GitHub Actions temp directory")
         if root.exists() and any(root.iterdir()): raise ValueError("Ephemeral acceptance requires a fresh directory")
     transformer_only=mode in ("TRANSFORMERS_BASELINE","TRANSFORMERS_ADVANCED")
+    if (a.through_task or a.reuse_block_results) and (not transformer_only or a.ci_ephemeral or a.selection_only):
+        raise ValueError("Block execution is restricted to regular transformer-only runs")
     if bool(a.resume_bundle)!=bool(a.resume_sha256) or (a.resume_bundle and mode!="RESUME" and not transformer_only):
         raise ValueError("Bundle and trusted digest are required together, only in RESUME")
     if a.private_resume_export and mode!="EXPORT": raise ValueError("Private export flag requires EXPORT")
@@ -240,14 +244,55 @@ def main():
         print(json.dumps(manifest["splits"],indent=2))
         return
     statuses = {}
+    block_mode=bool(a.through_task or a.reuse_block_results)
+    cache_path=root/"suite_task_results.json"
+    cache=json.loads(cache_path.read_text()) if block_mode and cache_path.exists() else {}
+    reached=False
+    class EndBlock(Exception): pass
+    def atomic_cache():
+        tmp=cache_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cache,indent=2)); tmp.replace(cache_path)
     def task(name,fn):
+        nonlocal reached
+        if reached: raise EndBlock()
+        entry=cache.get(name) if block_mode else None
+        if entry:
+            try:
+                d=root/entry["directory"]
+                assert d.resolve().is_relative_to(root)
+                for filename,digest in entry["hashes"].items():
+                    assert file_sha(root/filename)==digest
+                if entry["kind"]=="run":
+                    assert (d/"best").is_dir() and (d/"complete.json").is_file()
+                    value=(d,entry["args"])
+                else:
+                    value=json.loads((d/"validation_metrics.json").read_text())
+                load_predictions([d/"validation_predictions.csv"],expected)
+                statuses[name]={"status":"PASS","reused":True}
+                reached=name==a.through_task
+                (root/"suite_status.json").write_text(json.dumps(statuses,indent=2))
+                return value
+            except (OSError,ValueError,KeyError,AssertionError,TypeError):
+                cache.pop(name,None); atomic_cache()
+
         try:
             value = fn()
             statuses[name] = {"status":"PASS"}
+            if block_mode:
+                is_run=isinstance(value,tuple)
+                d=value[0] if is_run else root/name
+                files=[d/"validation_metrics.json",d/"validation_predictions.csv"]
+                if is_run: files += [d/"config.json",d/"complete.json",d/"reload_verified.json"]
+                else: files += [d/"decision_policy.json"]
+                if name=="distillation": files.append(root/"distillation_comparison.json")
+                cache[name]={"kind":"run" if is_run else "policy","directory":d.relative_to(root).as_posix(),"args":value[1] if is_run else [],"hashes":{f.relative_to(root).as_posix():file_sha(f) for f in files}}
+                atomic_cache()
+            reached=name==a.through_task
             return value
         except Exception as exc:
             statuses[name] = {"status":"FAILED","error":str(exc)}
             traceback.print_exc()
+            if block_mode: raise RuntimeError("Experiment block failed: "+name) from exc
             return None
         finally:
             (root/"suite_status.json").write_text(json.dumps(statuses,indent=2))
@@ -350,65 +395,69 @@ def main():
             report.update(individual_macro_f1=values,mean_macro_f1=float(np.mean(values)),std_macro_f1=float(np.std(values,ddof=1)))
             (root/name/"validation_metrics.json").write_text(json.dumps(report,indent=2))
         return report
-    baselines={}
-    for m in MODELS:
-        value=task("baseline_"+m,lambda m=m:run(m))
-        if value is not None: baselines[m]=value
-    if mode not in ("TRANSFORMERS_BASELINE","BASELINES") and len(baselines)==len(MODELS):
-        ranked=sorted(baselines,key=lambda m:score(baselines[m]),reverse=True)
-        best=ranked[0]
-        (root/"selection.json").write_text(json.dumps({"ranked":[{"model":m,"macro_f1":score(baselines[m])} for m in ranked],"teacher":best,"top3":ranked[:3],"selection_split":"validation"},indent=2))
-        if a.ci_ephemeral:
-            for m,(dest,_) in baselines.items():
-                if m!=best: shutil.rmtree(dest/"best")
-        if len(ranked)>=3:
-            members=[baselines[m] for m in ranked[:3]]
-            task("top3",lambda:ensemble("top3",members))
-            task("top3_weighted",lambda:ensemble("top3_weighted",members,weighted=True))
-        else:
-            statuses["top3"]={"status":"BLOCKED","error":"Fewer than three successful baselines"}
-        task("thresholds",lambda:ensemble("thresholds",[baselines[best]],thresholds=True))
-        def distill():
-            teacher,args=baselines[best]
-            call("transformer_runner.py",args+["--teacher-only"])
-            result=run("tiny","distillation",extra=["--teacher-logits",str(teacher/"teacher_logits.csv"),"--learning-rate","3e-5","--epochs","3"])
-            comparison={"teacher":best,"student":"tiny","student_baseline_macro_f1":score(baselines["tiny"]),"distilled_macro_f1":score(result),"baseline_resources":json.loads((baselines["tiny"][0]/"resources.json").read_text()),"student_resources":json.loads((result[0]/"resources.json").read_text()),"same_architecture_as_teacher":best=="tiny"}
-            (root/"distillation_comparison.json").write_text(json.dumps(comparison,indent=2))
-            return result
-        task("distillation",distill)
-        if a.ci_ephemeral: shutil.rmtree(baselines[best][0]/"best")
-        seeds={42:baselines[best]}
-        for seed in (43,44):
-            value=task(f"seed_{seed}",lambda seed=seed:run(best,seed=seed))
-            if value is not None: seeds[seed]=value
-        if len(seeds)==3: task("seed_ensemble",lambda:ensemble("seed_ensemble",[seeds[k] for k in (42,43,44)]))
-        else: statuses["seed_ensemble"]={"status":"BLOCKED","error":"Missing seed member"}
-        historical={}
-        for seed in (42,1337,2024):
-            value=task(f"historical_seed_{seed}",lambda seed=seed:run(best,seed=seed,extra=["--epochs","1","--learning-rate","2e-5"],variant="_historical_seed"))
-            if value is not None: historical[seed]=value
-        if len(historical)==3: task("seed_ensemble_historical",lambda:ensemble("seed_ensemble_historical",[historical[k] for k in (42,1337,2024)]))
-        else: statuses["seed_ensemble_historical"]={"status":"BLOCKED","error":"Missing seed member"}
-        if not a.selection_only:
-            task("historical_rubert_exp17",lambda:run("rubert",extra=["--batch","8","--epochs","3","--accumulation","4","--scheduler","linear","--periodic-checkpoint-steps","500"],variant="_exp17"))
-        advanced={}
-        for tech in (["back_translation","contextual"] if a.selection_only else TECHNIQUES):
-            value=task(tech,lambda tech=tech:run(best,tech))
-            if value is not None: advanced[tech]=value
-        if all(t in advanced for t in ("back_translation","contextual")):
-            extra=["--augmentation-files",*(str(advanced[t][0]/"augmentation_effective.csv") for t in ("back_translation","contextual"))]
-            augmented={}
-            for m in ranked[:3]:
-                value=task("augmented_weighted_"+m,lambda m=m:run(m,"augmented_weighted",extra=extra))
-                if value is not None: augmented[m]=value
-            if len(augmented)==3:
-                members=[augmented[m] for m in ranked[:3]]
-                task("top3_augmented",lambda:ensemble("top3_augmented",members))
-                task("top3_augmented_weighted",lambda:ensemble("top3_augmented_weighted",members,weighted=True))
-            else: statuses["top3_augmented"]={"status":"BLOCKED","error":"Missing augmented member"}
-        else: statuses["top3_augmented"]={"status":"BLOCKED","error":"Both augmentation experiments required"}
-    if mode not in ("TRANSFORMERS_BASELINE","BASELINES") and len(baselines)!=len(MODELS):
-        statuses["advanced"]={"status":"BLOCKED","error":"All five baselines must pass before selection"}
+    try:
+        baselines={}
+        for m in MODELS:
+            value=task("baseline_"+m,lambda m=m:run(m))
+            if value is not None: baselines[m]=value
+        if mode not in ("TRANSFORMERS_BASELINE","BASELINES") and len(baselines)==len(MODELS):
+            ranked=sorted(baselines,key=lambda m:score(baselines[m]),reverse=True)
+            best=ranked[0]
+            (root/"selection.json").write_text(json.dumps({"ranked":[{"model":m,"macro_f1":score(baselines[m])} for m in ranked],"teacher":best,"top3":ranked[:3],"selection_split":"validation"},indent=2))
+            if a.ci_ephemeral:
+                for m,(dest,_) in baselines.items():
+                    if m!=best: shutil.rmtree(dest/"best")
+            if len(ranked)>=3:
+                members=[baselines[m] for m in ranked[:3]]
+                task("top3",lambda:ensemble("top3",members))
+                task("top3_weighted",lambda:ensemble("top3_weighted",members,weighted=True))
+            else:
+                statuses["top3"]={"status":"BLOCKED","error":"Fewer than three successful baselines"}
+            task("thresholds",lambda:ensemble("thresholds",[baselines[best]],thresholds=True))
+            def distill():
+                teacher,args=baselines[best]
+                call("transformer_runner.py",args+["--teacher-only"])
+                result=run("tiny","distillation",extra=["--teacher-logits",str(teacher/"teacher_logits.csv"),"--learning-rate","3e-5","--epochs","3"])
+                comparison={"teacher":best,"student":"tiny","student_baseline_macro_f1":score(baselines["tiny"]),"distilled_macro_f1":score(result),"baseline_resources":json.loads((baselines["tiny"][0]/"resources.json").read_text()),"student_resources":json.loads((result[0]/"resources.json").read_text()),"same_architecture_as_teacher":best=="tiny"}
+                (root/"distillation_comparison.json").write_text(json.dumps(comparison,indent=2))
+                return result
+            task("distillation",distill)
+            if a.ci_ephemeral: shutil.rmtree(baselines[best][0]/"best")
+            seeds={42:baselines[best]}
+            for seed in (43,44):
+                value=task(f"seed_{seed}",lambda seed=seed:run(best,seed=seed))
+                if value is not None: seeds[seed]=value
+            if len(seeds)==3: task("seed_ensemble",lambda:ensemble("seed_ensemble",[seeds[k] for k in (42,43,44)]))
+            else: statuses["seed_ensemble"]={"status":"BLOCKED","error":"Missing seed member"}
+            historical={}
+            for seed in (42,1337,2024):
+                value=task(f"historical_seed_{seed}",lambda seed=seed:run(best,seed=seed,extra=["--epochs","1","--learning-rate","2e-5"],variant="_historical_seed"))
+                if value is not None: historical[seed]=value
+            if len(historical)==3: task("seed_ensemble_historical",lambda:ensemble("seed_ensemble_historical",[historical[k] for k in (42,1337,2024)]))
+            else: statuses["seed_ensemble_historical"]={"status":"BLOCKED","error":"Missing seed member"}
+            if not a.selection_only:
+                task("historical_rubert_exp17",lambda:run("rubert",extra=["--batch","8","--epochs","3","--accumulation","4","--scheduler","linear","--periodic-checkpoint-steps","500"],variant="_exp17"))
+            advanced={}
+            for tech in (["back_translation","contextual"] if a.selection_only else TECHNIQUES):
+                value=task(tech,lambda tech=tech:run(best,tech))
+                if value is not None: advanced[tech]=value
+            if all(t in advanced for t in ("back_translation","contextual")):
+                extra=["--augmentation-files",*(str(advanced[t][0]/"augmentation_effective.csv") for t in ("back_translation","contextual"))]
+                augmented={}
+                for m in ranked[:3]:
+                    value=task("augmented_weighted_"+m,lambda m=m:run(m,"augmented_weighted",extra=extra))
+                    if value is not None: augmented[m]=value
+                if len(augmented)==3:
+                    members=[augmented[m] for m in ranked[:3]]
+                    task("top3_augmented",lambda:ensemble("top3_augmented",members))
+                    task("top3_augmented_weighted",lambda:ensemble("top3_augmented_weighted",members,weighted=True))
+                else: statuses["top3_augmented"]={"status":"BLOCKED","error":"Missing augmented member"}
+            else: statuses["top3_augmented"]={"status":"BLOCKED","error":"Both augmentation experiments required"}
+        if mode not in ("TRANSFORMERS_BASELINE","BASELINES") and len(baselines)!=len(MODELS):
+            statuses["advanced"]={"status":"BLOCKED","error":"All five baselines must pass before selection"}
+    except EndBlock:
+        pass
+    if a.through_task and not reached: raise ValueError('Unknown or unreachable transformer task: '+a.through_task)
     (root/"suite_status.json").write_text(json.dumps(statuses,indent=2))
     matrix=[]
     for f in sorted(root.rglob("validation_metrics.json")):
@@ -424,6 +473,7 @@ def main():
     if full and mode!="BASELINES" and not transformer_only:
         from final_evaluation import freeze
         freeze(root,val,code_revision())
+    if a.through_task: return
     (root/"suite_complete.json").write_text(json.dumps({"mode":mode,"status":"PASS","experiment_kind":"Full" if full else "Smoke","note":"Final test requires separate GATE B approval; no Test metrics generated here"},indent=2))
 
 
