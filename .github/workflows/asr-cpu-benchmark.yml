@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/asr-cpu-benchmark.yml'
       - 'tests/benchmark_asr.py'
+      - 'server/asr_cpu.py'
   workflow_dispatch:
 permissions:
   contents: read

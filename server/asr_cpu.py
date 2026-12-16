@@ -89,7 +89,7 @@ def load_cpu_asr(root, expected_sha, source_sha, threads=1):
                        num_workers=1,local_files_only=True)
     def recognize(samples):
         segments,_=model.transcribe(samples,language="ru",task="transcribe",
-            beam_size=1,best_of=1,temperature=0.0,without_timestamps=True,
+            beam_size=5,best_of=5,temperature=0.0,without_timestamps=False,
             condition_on_previous_text=True,vad_filter=False)
         return " ".join(segment.text.strip() for segment in segments if segment.text.strip()).strip()
     return recognize
