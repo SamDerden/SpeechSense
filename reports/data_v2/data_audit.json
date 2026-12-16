@@ -1,0 +1,135 @@
+{
+  "protocol": "V2-candidate",
+  "seed": 42,
+  "raw_rows": 224264,
+  "raw_class_counts": {
+    "0": 51656,
+    "1": 114005,
+    "2": 58603
+  },
+  "missing_required_rows": 0,
+  "short_rows": 79,
+  "short_class_counts": {
+    "0": 10,
+    "1": 61,
+    "2": 8
+  },
+  "conflicting_rows": 60,
+  "conflicting_keys": 28,
+  "conflicting_class_counts": {
+    "0": 25,
+    "1": 25,
+    "2": 10
+  },
+  "duplicate_rows_removed": 127,
+  "duplicate_class_counts": {
+    "0": 24,
+    "1": 85,
+    "2": 18
+  },
+  "retained_rows": 223998,
+  "groups": 202585,
+  "max_group_size": 158,
+  "source_product_groups": 7075,
+  "near_search": {
+    "algorithm": "global exact first/last five tokens, token trigram Jaccard >= .8",
+    "cap": 30,
+    "eligible": 222653,
+    "pairs_compared": 40068,
+    "matches": 1498,
+    "skipped_buckets": 29,
+    "skipped_pair_upper_bound": 79604,
+    "limitations": "Non-exhaustive; misses nonmatching prefixes/suffixes, short texts and oversized buckets."
+  },
+  "pairwise_overlap": {
+    "train/validation": {
+      "row_id": 0,
+      "raw_key": 0,
+      "text": 0,
+      "key": 0,
+      "group_id": 0
+    },
+    "train/test": {
+      "row_id": 0,
+      "raw_key": 0,
+      "text": 0,
+      "key": 0,
+      "group_id": 0
+    },
+    "validation/test": {
+      "row_id": 0,
+      "raw_key": 0,
+      "text": 0,
+      "key": 0,
+      "group_id": 0
+    }
+  },
+  "splits": {
+    "train": {
+      "rows": 167999,
+      "class_counts": {
+        "0": 38698,
+        "1": 85376,
+        "2": 43925
+      },
+      "source_counts": {
+        "ru_sentiment_dataset_train": 132039,
+        "filtered": 20163,
+        "ru_sentiment_dataset_validation": 15797
+      },
+      "row_id_sha256": "a8eafbe19b52c19e8087b9bbbe1ff4c37e1e28e6f7c3a82dfa30077d042059a7"
+    },
+    "validation": {
+      "rows": 33599,
+      "class_counts": {
+        "0": 7739,
+        "1": 17075,
+        "2": 8785
+      },
+      "source_counts": {
+        "ru_sentiment_dataset_train": 26469,
+        "filtered": 4096,
+        "ru_sentiment_dataset_validation": 3034
+      },
+      "row_id_sha256": "4c30c7a1b4a639d38898b8b6815e8e73412644bc7df0ea192e6022bb583cd2c3"
+    },
+    "test": {
+      "rows": 22400,
+      "class_counts": {
+        "0": 5160,
+        "1": 11383,
+        "2": 5857
+      },
+      "source_counts": {
+        "ru_sentiment_dataset_train": 17599,
+        "filtered": 2766,
+        "ru_sentiment_dataset_validation": 2035
+      },
+      "row_id_sha256": "1e3f6eed51b962d0804b96ef679752355b958926eec8533c64098e83241a028f"
+    }
+  },
+  "archive_sha256": "a89b314c4591530cc8566524a793c66284ffefff2d1e3f8d7d7d1e30da2806ae",
+  "csv_sha256": "278331311337853fc1291bbb97e95e3417ef080915d282c9529f7824a4e8a9c3",
+  "split_manifest_sha256": "6b77c12be084d73049717be709bfd10f60c002f55945a46cce53842a9ac74f61",
+  "raw_shape": [
+    224264,
+    15
+  ],
+  "missing_by_column": {
+    "text": 0,
+    "sentiment": 0,
+    "sentiment_name": 0,
+    "split": 0,
+    "source_dataset": 0,
+    "source_row_id": 0,
+    "label_source": 0,
+    "original_sentiment": 27136,
+    "rating": 197128,
+    "product_id": 197128,
+    "category": 197128,
+    "category_label": 197128,
+    "date": 197128,
+    "pros": 210797,
+    "cons": 215930
+  }
+}

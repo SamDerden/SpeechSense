@@ -1,0 +1,66 @@
+name: Сохранение проверенных артефактов V2
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v2-artifacts.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: publish-v2-artifacts-main
+  cancel-in-progress: false
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install pandas==2.2.3 numpy==2.3.5 gdown
+      - run: python data/download_dataset.py
+      - run: python src/dataset_v2.py --data data/merged_sentiment_dataset.csv.gz --out "$RUNNER_TEMP/v2"
+      - name: Проверка байтов и допустимых полей
+        run: |
+          echo "6b77c12be084d73049717be709bfd10f60c002f55945a46cce53842a9ac74f61  $RUNNER_TEMP/v2/split_manifest.csv" | sha256sum -c -
+          python - <<'PY'
+          import json, os, csv
+          from pathlib import Path
+          p=Path(os.environ['RUNNER_TEMP'])/'v2'
+          with (p/'split_manifest.csv').open() as f:
+              r=csv.DictReader(f)
+              assert r.fieldnames==['row_id','group_id','sentiment','split']
+              n=0
+              for row in r:
+                  assert row['row_id'].isdigit() and row['group_id'].isdigit()
+                  assert row['sentiment'] in ('0','1','2') and row['split'] in ('train','validation','test')
+                  n+=1
+              assert n==223998
+          actual=json.loads((p/'data_audit.json').read_text())
+          checked=json.loads(Path('reports/data_v2/data_audit.json').read_text())
+          assert actual==checked, 'Audit differs from verified local report'
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: speechsense-data-v2
+          path: |
+            ${{ runner.temp }}/v2/split_manifest.csv
+            ${{ runner.temp }}/v2/data_audit.json
+          retention-days: 30
+      - name: Фиксация артефактов в main без перезаписи параллельных изменений
+        run: |
+          mkdir -p reports/data_v2
+          cp "$RUNNER_TEMP/v2/split_manifest.csv" "$RUNNER_TEMP/v2/data_audit.json" reports/data_v2/
+          (cd reports/data_v2 && sha256sum split_manifest.csv data_audit.json > SHA256SUMS)
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f reports/data_v2/split_manifest.csv reports/data_v2/data_audit.json reports/data_v2/SHA256SUMS
+          if git diff --cached --quiet; then exit 0; fi
+          git commit -m "Сохранение манифеста разбиения V2 и контрольных сумм"
+          git push origin HEAD:main
+      - if: always()
+        run: rm -f data/merged_sentiment_dataset.csv.gz; rm -rf "$RUNNER_TEMP/v2"
