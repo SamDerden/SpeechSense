@@ -34,7 +34,7 @@ jobs:
       - run: python -m pip install fastapi==0.168.1 starlette==1.10.0 httpx==0.28.1 python-multipart==0.0.31 prometheus-client==0.25.0 pytest==8.3.5
       - run: python -m pip check
       - run: command -v ffmpeg && command -v ffprobe || (sudo apt-get update && sudo apt-get install -y ffmpeg)
-      - run: python -m pytest -q tests/test_api.py
+      - run: python -m pytest -q tests/test_api.py tests/test_model_store.py
   compose:
     runs-on: ubuntu-latest
     timeout-minutes: 20
