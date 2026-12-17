@@ -64,6 +64,7 @@ class Runtime:
     asr: Callable[[str], str] | None = None
     thresholds: tuple[float, float, float] = (0., 0., 0.)
     ood_reason: Callable[[str], str | None] | None = None
+    ood_artifact_sha: str | None = None
 
 
 def clean_text(text):
@@ -245,9 +246,8 @@ def load_ood_component(path, digest, artifact_format='legacy-pickle'):
         return artifact.reason
     if artifact_format != 'legacy-pickle':
         raise ValueError('Unsupported OOD format')
-    payload=Path(path).read_bytes()
-    if not re.fullmatch(r'[a-f0-9]{64}',digest or '') or hashlib.sha256(payload).hexdigest()!=digest:
-        raise ValueError('OOD artifact checksum mismatch')
+    from src.ood_portable import verified_artifact_bytes
+    payload=verified_artifact_bytes(path,digest)
     artifact=pickle.loads(payload)
     vec,clf=artifact['vec_ood'],artifact['ood_clf']
     if list(clf.classes_)!=[0,1] or clf.coef_.shape!=(1,len(vec.vocabulary_)):
@@ -298,7 +298,7 @@ def load_runtime():
             return model(**{k:v.to(device) for k,v in inputs.items()}).logits.float().softmax(-1)[0].cpu().tolist()
     def ood(text):
         return reason(text) is not None
-    return Runtime(sentiment,ood,version,None,thresholds,reason)
+    return Runtime(sentiment,ood,version,None,thresholds,reason,ood_sha)
 
 
 def load_asr():
@@ -358,6 +358,7 @@ def create_app(runtime=None):
     active = Gauge("speechsense_active_requests", "In-flight prediction requests", registry=registry)
     readiness = Gauge("speechsense_model_ready", "Model readiness", ["kind"], registry=registry)
     model_info = Gauge("speechsense_model_info","Loaded model version",["version"],registry=registry)
+    ood_info = Gauge("speechsense_ood_artifact_info","Loaded OOD artifact digest",["sha256"],registry=registry)
     def recorded(result):
         body = json.loads(result.body)
         outcomes.labels(body["status"], body["sentiment"] or "none").inc()
@@ -384,6 +385,9 @@ def create_app(runtime=None):
             except Exception:
                 logger.warning('ASR artifact initialization failed; audio unavailable')
         app.state.asr_only_enabled=os.environ.get('SPEECHSENSE_ASR_ONLY_ENABLED','0')=='1'
+        readiness.labels("ood").set(int(r is not None))
+        if r is not None and r.ood_artifact_sha is not None:
+            ood_info.labels(r.ood_artifact_sha).set(1)
         readiness.labels("text").set(int(r is not None))
         readiness.labels("asr").set(int(app.state.asr is not None))
         readiness.labels("audio").set(int(r is not None and app.state.asr is not None))

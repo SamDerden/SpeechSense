@@ -26,7 +26,7 @@ jobs:
       - run: python -m pip install -r telegram_bot/requirements.txt
       - run: python -m pip check
       - run: command -v ffmpeg && command -v ffprobe || (sudo apt-get update && sudo apt-get install -y ffmpeg)
-      - run: python -m pytest -q tests/test_ood_policy_v2.py tests/test_ood_portable.py tests/test_api.py tests/test_model_store.py
+      - run: python -m pytest -q tests/test_ood_policy_v2.py tests/test_ood_portable.py tests/test_api.py tests/test_model_store.py tests/test_ood_runtime.py
   container:
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -36,4 +36,4 @@ jobs:
       - name: Контракт OOD в целевом образе (синтетический fixture)
         run: |
           docker run --rm --entrypoint python speechsense-ood-test -c "from src.ood_portable import PortableOOD; from server.app import load_ood_component; import sklearn,numpy; print(sklearn.__version__,numpy.__version__); assert callable(load_ood_component)"
-          docker run --rm --user 0 -v "$PWD/tests:/tests:ro" --entrypoint sh speechsense-ood-test -c 'pip install pytest==8.3.5 httpx==0.28.1 && python -m pytest -q /tests/test_ood_portable.py /tests/test_ood_policy_v2.py'
+          docker run --rm --user 0 -v "$PWD/tests:/tests:ro" -v "$PWD/telegram_bot:/app/telegram_bot:ro" --entrypoint sh speechsense-ood-test -c 'pip install pytest==8.3.5 httpx==0.28.1 && python -m pytest -q /tests/test_ood_portable.py /tests/test_ood_policy_v2.py /tests/test_ood_runtime.py'
