@@ -1,0 +1,11 @@
+{
+  "notebooks/07_OOD_detection.ipynb": "17422c4de081b58574cea990145f7ab4cd86973a79565395abf1b79ed4d5633c",
+  "reports/ood_completion/build_notebook.py": "b33ac4e9c8c51549fb8c1ac50c3364a6aa572ca171ad0333be435cde5d84316a",
+  "reports/ood_completion/environment.json": "06896754c6f4d92861d431e56455f572e397bb3894bf1766457d1c1f7095567b",
+  "reports/ood_completion/expanded/dataset_summary.json": "698f07ba7b01e7c0b82c5b7fd34a6e8bcc163b3df47c6383b44282700728552b",
+  "reports/ood_completion/expanded/validation_curves.json": "00302bf689d3d612fdc19ef704af7c90a9bff798445e41925b8a0128ecbbd6ab",
+  "reports/ood_completion/expanded/combined_thresholds.csv": "63e81d0589b3f8157483e1873a4210005273baeb1e436cd920aa0a1cab64fd01",
+  "reports/ood_completion/research_split_manifest.csv": "aa33ba35dd00041e31e221e5dee4e5b3a72fa80e1319447b40bb0b0c0012343d",
+  "reports/ood_completion/expanded/research_split_manifest.csv": "bc5918ac6e64b4db05cde4af17eb04ae83df388c0eef42c48e8eb1a862ce7944",
+  "reports/ood_completion/threshold_sweep.csv": "770a97dba350f6011e9400b128756167e3c729dcbedd600365e4f08a85ee6dc7"
+}

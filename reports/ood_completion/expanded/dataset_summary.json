@@ -1,0 +1,81 @@
+{
+  "dataset_version": "ood_research_expanded_v2",
+  "counts": [
+    {
+      "split": "holdout",
+      "synthetic": false,
+      "label": 0,
+      "n": 240
+    },
+    {
+      "split": "holdout",
+      "synthetic": true,
+      "label": 0,
+      "n": 90
+    },
+    {
+      "split": "holdout",
+      "synthetic": true,
+      "label": 1,
+      "n": 84
+    },
+    {
+      "split": "train",
+      "synthetic": false,
+      "label": 0,
+      "n": 720
+    },
+    {
+      "split": "train",
+      "synthetic": true,
+      "label": 0,
+      "n": 180
+    },
+    {
+      "split": "train",
+      "synthetic": true,
+      "label": 1,
+      "n": 162
+    },
+    {
+      "split": "validation",
+      "synthetic": false,
+      "label": 0,
+      "n": 240
+    },
+    {
+      "split": "validation",
+      "synthetic": true,
+      "label": 0,
+      "n": 90
+    },
+    {
+      "split": "validation",
+      "synthetic": true,
+      "label": 1,
+      "n": 90
+    }
+  ],
+  "groups_by_split": {
+    "holdout": 269,
+    "train": 777,
+    "validation": 270
+  },
+  "unique_normalized_texts": 1896,
+  "cross_split_group_overlap": 0,
+  "cross_split_normalized_overlap": 0,
+  "manifest_sha256": "bc5918ac6e64b4db05cde4af17eb04ae83df388c0eef42c48e8eb1a862ce7944",
+  "private_data_sha256": "ed4146bb3cf323596425cf1d52226dee9870c49eca671eed9346779b17d8df38",
+  "selected_model_size_bytes": 1211968,
+  "selected_parameters": 24001,
+  "selected_feature_count": 24000,
+  "limitations": [
+    "All OOD and non-review ID are synthetic; no independent natural OOD or audio",
+    "Template families are disjoint, but related language patterns remain",
+    "Historical OOD training IDs unknown",
+    "No sentiment V2 Test used",
+    "Tie-break interpreted preference among three equal F1 candidates before synthetic holdout; not final production selection",
+    "Expanded isotonic run timed out; earlier small series completed",
+    "No pretrained embedding transformer used; SVD is a learned representation"
+  ]
+}
