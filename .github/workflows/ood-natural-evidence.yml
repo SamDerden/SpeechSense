@@ -1,0 +1,48 @@
+name: Независимые открытые данные и реальная речь
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/ood-natural-evidence.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - run: python reports/ood_completion/external/collect_public.py corpus --out /tmp/ood-public --work /tmp/ood-source
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ood-external-public-corpus
+          path: /tmp/ood-public/
+          retention-days: 7
+  natural-asr:
+    runs-on: ubuntu-latest
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@v4
+      - run: command -v ffprobe || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
+      - run: python reports/ood_completion/external/collect_public.py audio --out /tmp/real-audio --work /tmp/real-source
+      - run: docker build -f server/Dockerfile -t speechsense-asr-natural .
+      - name: Проверка лицензированной реальной речи с точным Whisper Small INT8
+        run: |
+          mkdir -p /tmp/asr-models /tmp/asr-results
+          chmod 777 /tmp/asr-models /tmp/asr-results
+          chmod -R a+rX /tmp/real-audio
+          docker run --rm --cpus=1 --memory=3g -e OMP_NUM_THREADS=1 -e MKL_NUM_THREADS=1 -e TOKENIZERS_PARALLELISM=false -v /tmp/real-audio:/bench:ro -v /tmp/asr-models:/models -v /tmp/asr-results:/results -v "$PWD/reports/ood_completion/external/real_audio.py:/app/real_audio.py:ro" --entrypoint sh speechsense-asr-natural -ec '
+            mkdir /models/source /models/optimized
+            python -m server.install_asr --stage /models/source
+            source_sha=$(sha256sum /models/source/manifest.json | cut -d" " -f1)
+            test "$source_sha" = "93c21ba6b8c6944bc5e9835daf0448a86a51e8eccd93592ade4632c9a0e976a2"
+            python -m server.asr_cpu --source /models/source --stage /models/optimized --source-sha "$source_sha"
+            optimized_sha=$(sha256sum /models/optimized/manifest.json | cut -d" " -f1)
+            python /app/real_audio.py --model /models/optimized --sha "$optimized_sha" --source-sha "$source_sha" --fixture /bench/fixture.json --out /results
+          '
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ood-natural-asr-public-results
+          path: /tmp/asr-results/
+          retention-days: 7
