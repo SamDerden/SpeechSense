@@ -63,6 +63,7 @@ class Runtime:
     model_version: str
     asr: Callable[[str], str] | None = None
     thresholds: tuple[float, float, float] = (0., 0., 0.)
+    ood_reason: Callable[[str], str | None] | None = None
 
 
 def clean_text(text):
@@ -85,7 +86,7 @@ def policy(probabilities, thresholds):
     return idx, p
 
 
-def classify(runtime, text, rid, stages=None):
+def classify(runtime, text, rid, stages=None, ood_reasons=None):
     if not text.strip() or len(text)>MAX_TEXT:
         return response('invalid_input',rid,422)
     cleaned=clean_text(text)
@@ -96,7 +97,14 @@ def classify(runtime, text, rid, stages=None):
     try:
         started = time.perf_counter()
         try:
-            rejected = runtime.ood(cleaned)
+            if runtime.ood_reason is not None:
+                reason = runtime.ood_reason(cleaned)
+                rejected = reason is not None
+            else:
+                rejected = runtime.ood(cleaned)
+                reason = 'other' if rejected else None
+            if rejected and ood_reasons is not None:
+                ood_reasons.labels(reason if reason in OOD_REASON_LABELS else 'other').inc()
         finally:
             if stages is not None:
                 stages.labels("ood").observe(time.perf_counter()-started)
@@ -220,6 +228,42 @@ def ood_rule_reason(text,rules,vocabulary):
     return None
 
 
+OOD_REASON_LABELS = frozenset({
+    'too_short','too_few_word_tokens','too_short_tokens','mostly_non_words',
+    'mostly_latin','spam_caps','spam_punctuation','low_vocab_coverage','model',
+    'no_words','code_pattern','foreign_or_translit','fragmented_letters',
+    'promotional_spam','unknown_fragment','model_and_low_coverage','model_and_nonwords',
+})
+
+def load_ood_component(path, digest, artifact_format='legacy-pickle'):
+    """Only trusted explicit artifacts; research JSON cannot activate in production."""
+    if artifact_format == 'portable-v1':
+        from src.ood_portable import PortableOOD
+        artifact = PortableOOD.load(path, digest)
+        if not artifact.production_eligible:
+            raise ValueError('Research OOD artifact has no production approval')
+        return artifact.reason
+    if artifact_format != 'legacy-pickle':
+        raise ValueError('Unsupported OOD format')
+    payload=Path(path).read_bytes()
+    if not re.fullmatch(r'[a-f0-9]{64}',digest or '') or hashlib.sha256(payload).hexdigest()!=digest:
+        raise ValueError('OOD artifact checksum mismatch')
+    artifact=pickle.loads(payload)
+    vec,clf=artifact['vec_ood'],artifact['ood_clf']
+    if list(clf.classes_)!=[0,1] or clf.coef_.shape!=(1,len(vec.vocabulary_)):
+        raise ValueError('Invalid OOD label order or dimensions')
+    rules,vocabulary=validate_ood_rules(artifact.get('rules'),artifact.get('itos_set'))
+    threshold=float(artifact['threshold'])
+    if not math.isfinite(threshold) or not 0<=threshold<=1:
+        raise ValueError('Invalid OOD threshold')
+    def reason(text):
+        rule=ood_rule_reason(text,rules,vocabulary)
+        if rule is not None: return rule
+        p=float(clf.predict_proba(vec.transform([text]))[0,1])
+        if not math.isfinite(p) or not 0<=p<=1: raise ValueError('Invalid OOD probability')
+        return 'model' if p>threshold else None
+    return reason
+
 def load_runtime():
     model_dir=os.environ.get('SPEECHSENSE_MODEL_DIR')
     ood_path=os.environ.get('SPEECHSENSE_OOD_PATH')
@@ -231,18 +275,7 @@ def load_runtime():
     if not Path(model_dir).is_dir() or not Path(ood_path).is_file():
         return None
     thresholds=verify_model_manifest(model_dir,model_sha,version)
-    # Only a trusted, explicitly configured local research artifact may be loaded.
-    payload=Path(ood_path).read_bytes()
-    if hashlib.sha256(payload).hexdigest()!=ood_sha:
-        raise ValueError('OOD artifact checksum mismatch')
-    artifact=pickle.loads(payload)
-    vec,clf=artifact['vec_ood'],artifact['ood_clf']
-    if list(clf.classes_)!=[0,1]:
-        raise ValueError('Invalid OOD label order')
-    rules,vocabulary=validate_ood_rules(artifact.get('rules'),artifact.get('itos_set'))
-    threshold=float(artifact['threshold'])
-    if not 0<=threshold<=1:
-        raise ValueError('Invalid OOD threshold')
+    reason=load_ood_component(ood_path,ood_sha,os.environ.get('SPEECHSENSE_OOD_FORMAT','legacy-pickle'))
     import torch
     from transformers import AutoConfig, AutoTokenizer, AutoModelForSequenceClassification
     cfg=AutoConfig.from_pretrained(model_dir,local_files_only=True)
@@ -264,10 +297,8 @@ def load_runtime():
         with torch.inference_mode():
             return model(**{k:v.to(device) for k,v in inputs.items()}).logits.float().softmax(-1)[0].cpu().tolist()
     def ood(text):
-        if ood_rule_reason(text,rules,vocabulary) is not None:
-            return True
-        return float(clf.predict_proba(vec.transform([text]))[0,1])>threshold
-    return Runtime(sentiment,ood,version,None,thresholds)
+        return reason(text) is not None
+    return Runtime(sentiment,ood,version,None,thresholds,reason)
 
 
 def load_asr():
@@ -319,6 +350,7 @@ def create_app(runtime=None):
     ProcessCollector(registry=registry)
     requests = Counter("speechsense_requests", "HTTP requests", ["route", "code"], registry=registry)
     outcomes = Counter("speechsense_predictions", "Prediction outcomes", ["status", "sentiment"], registry=registry)
+    ood_reasons = Counter("speechsense_ood_rejections", "OOD rejection counts by fixed reason", ["reason"], registry=registry)
     latency = Histogram("speechsense_request_seconds", "Request latency", ["route"], registry=registry)
     stages = Histogram("speechsense_stage_seconds", "Inference stage latency", ["stage"], registry=registry)
     confidence = Histogram("speechsense_confidence", "Chosen-class probability", buckets=(.1,.2,.3,.4,.5,.6,.7,.8,.9,1), registry=registry)
@@ -416,7 +448,7 @@ def create_app(runtime=None):
         except asyncio.TimeoutError:
             return recorded(response('service_unavailable',rid,503))
         try:
-            return recorded(await run_in_threadpool(classify,app.state.runtime,data.text,rid,stages))
+            return recorded(await run_in_threadpool(classify,app.state.runtime,data.text,rid,stages,ood_reasons))
         finally:
             app.state.lock.release()
     @app.post('/predict',response_model=Result)
@@ -450,7 +482,7 @@ def create_app(runtime=None):
                         return recorded(response('asr_error',rid,422))
                     if r is None:
                         return recorded(response('service_unavailable',rid,503,text=text[:MAX_TEXT]))
-                    return recorded(await run_in_threadpool(classify,r,text,rid,stages))
+                    return recorded(await run_in_threadpool(classify,r,text,rid,stages,ood_reasons))
                 finally:
                     app.state.lock.release()
         finally:
