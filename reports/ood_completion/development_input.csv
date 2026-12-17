@@ -1,0 +1,81 @@
+group,text,label
+reviews_positive,"Очень понравился этот товар, работает отлично",0
+reviews_positive,Курьер приехал вовремя и аккуратно всё доставил,0
+reviews_positive,"Качество ткани порадовало, цвет соответствует фото",0
+reviews_positive,"Прекрасный ресторан, блюда свежие и вкусные",0
+reviews_positive,"Хорошая сборка, покупкой полностью доволен",0
+reviews_positive,"Удобное кресло, спина больше не устает",0
+reviews_positive,"Звук чистый, наушники отлично держат заряд",0
+reviews_positive,"Обслуживание приятное, официант был внимательным",0
+reviews_positive,"Книга увлекла с первых страниц, рекомендую",0
+reviews_positive,"Размер подошел идеально, обязательно закажу еще",0
+reviews_negative,"Товар пришел с трещиной, очень разочарована",0
+reviews_negative,Через неделю устройство перестало включаться,0
+reviews_negative,В ресторане долго ждали заказ и еда остыла,0
+reviews_negative,Ткань неприятная на ощупь и сильно линяет,0
+reviews_negative,"Доставка задержалась, упаковка была порвана",0
+reviews_negative,Телефон быстро разряжается и сильно нагревается,0
+reviews_negative,"Не понравилось обслуживание, больше не вернусь",0
+reviews_negative,"Крышка плохо закрывается, деньги потрачены зря",0
+reviews_negative,"Размер не соответствует таблице, пришлось вернуть",0
+reviews_negative,Слишком высокая цена за такое низкое качество,0
+reviews_neutral,"Обычная кружка, ничего особенного не заметил",0
+reviews_neutral,Товар соответствует заявленным характеристикам,0
+reviews_neutral,"Заказ получила, пока еще не пользовалась",0
+reviews_neutral,"Упаковка стандартная, инструкция лежит внутри",0
+reviews_neutral,В комплекте две насадки и кабель питания,0
+reviews_neutral,"Размер подошел, цвет немного отличается от фото",0
+reviews_neutral,"Среднее качество, для своих целей вполне подходит",0
+reviews_neutral,Посылка пришла на третий день после заказа,0
+reviews_neutral,"Модель обычная, есть свои плюсы и минусы",0
+reviews_neutral,Продукт такой же как на фотографии продавца,0
+short_valid_reviews,Всё супер,0
+short_valid_reviews,Очень вкусно,0
+short_valid_reviews,Не понравилось,0
+short_valid_reviews,Прекрасный товар,0
+short_valid_reviews,Ужасный сервис,0
+short_valid_reviews,Отлично работает,0
+short_valid_reviews,Качество хорошее,0
+short_valid_reviews,Не советую,0
+short_valid_reviews,Всё нормально,0
+short_valid_reviews,Слишком дорого,0
+english,Please close the door before you leave,1
+english,Tomorrow we will meet at the station,1
+english,The moon orbits the earth every month,1
+english,I need to check my email this morning,1
+english,Can you tell me where the library is,1
+noise,asdf qwer zxcv,1
+noise,1 4 22 17 89 99,1
+noise,!!! ??? ### $$$,1
+noise,а б в г д е ж,1
+noise,🦄 🌀 ✨ 🎉,1
+spam,КУПИ ПРЯМО СЕЙЧАС!!! СКИДКА 95%!!!,1
+spam,ЗАРАБОТАЙ МИЛЛИОН БЕЗ ВЛОЖЕНИЙ ПРЯМО СЕГОДНЯ,1
+spam,СРОЧНО!!! ПОДПИШИСЬ НА КАНАЛ И ПОЛУЧИ ПРИЗ,1
+spam,ВНИМАНИЕ!!! АКЦИЯ ТОЛЬКО ДО ПОЛУНОЧИ!!!,1
+spam,БЕСПЛАТНЫЕ ДЕНЬГИ!!! ПЕРЕХОДИ ПО ССЫЛКЕ!!!,1
+news,В городском совете обсудили проект нового бюджета,1
+news,На севере страны ожидается сильное похолодание,1
+news,Власти региона объявили о строительстве моста,1
+news,Депутаты приняли закон о переработке отходов,1
+news,На международной конференции обсудили вопросы энергетики,1
+science,Скорость распространения звука зависит от температуры среды,1
+science,Клеточная мембрана регулирует обмен веществ между клеткой и средой,1
+science,Электроны занимают определенные энергетические уровни в атоме,1
+science,Площадь круга вычисляется через квадрат радиуса,1
+science,Вода расширяется при переходе в твердое состояние,1
+dialog_neutral,Давай встретимся около метро после работы,1
+dialog_neutral,Ты можешь забрать ключи у соседей завтра,1
+dialog_neutral,Напиши мне когда будешь дома,1
+dialog_neutral,Во сколько сегодня начинается занятие,1
+dialog_neutral,Нужно купить хлеб и молоко по дороге домой,1
+code,SELECT name FROM customers ORDER BY id DESC,1
+code,def calculate_total(items): return sum(items),1
+code,git status && git log --oneline,1
+code,for value in range(100): print(value),1
+code,import pandas as pd; df = pd.read_csv(path),1
+dialog_emotional,Я очень расстроена что ты не пришел сегодня,1
+dialog_emotional,Мне так приятно что ты обо мне вспомнил,1
+dialog_emotional,Меня ужасно злит эта ситуация на работе,1
+dialog_emotional,Я счастлив что мы наконец увиделись,1
+dialog_emotional,Мне грустно и тяжело сегодня на душе,1

@@ -1,0 +1,492 @@
+{
+  "artifact_sha256": "76af3756f60038ccbac0f77ccaa68264293c195d9c5a40baf6df0b52ef727579",
+  "runtime": {
+    "python": "3.13.5",
+    "sklearn": "1.8.0",
+    "numpy": "2.3.5",
+    "warnings": [
+      "Trying to unpickle estimator TfidfTransformer from version 1.6.1 when using version 1.8.0. This might lead to breaking code or invalid results. Use at your own risk. For more info please refer to:\nhttps://scikit-learn.org/stable/model_persistence.html#security-maintainability-limitations",
+      "Trying to unpickle estimator TfidfVectorizer from version 1.6.1 when using version 1.8.0. This might lead to breaking code or invalid results. Use at your own risk. For more info please refer to:\nhttps://scikit-learn.org/stable/model_persistence.html#security-maintainability-limitations",
+      "Trying to unpickle estimator LogisticRegression from version 1.6.1 when using version 1.8.0. This might lead to breaking code or invalid results. Use at your own risk. For more info please refer to:\nhttps://scikit-learn.org/stable/model_persistence.html#security-maintainability-limitations"
+    ]
+  },
+  "threshold": 0.85,
+  "development_review_domain": {
+    "baseline": {
+      "n": 80,
+      "cm": [
+        [
+          30,
+          10
+        ],
+        [
+          19,
+          21
+        ]
+      ],
+      "accuracy": 0.6375,
+      "macro_f1": 0.6328532995727172,
+      "ood_precision": 0.6774193548387096,
+      "ood_recall": 0.525,
+      "false_reject_rate": 0.25
+    },
+    "model_only": {
+      "n": 80,
+      "cm": [
+        [
+          40,
+          0
+        ],
+        [
+          23,
+          17
+        ]
+      ],
+      "accuracy": 0.7125,
+      "macro_f1": 0.6865951285981945,
+      "ood_precision": 1.0,
+      "ood_recall": 0.425,
+      "false_reject_rate": 0.0
+    },
+    "candidate": {
+      "n": 80,
+      "cm": [
+        [
+          40,
+          0
+        ],
+        [
+          21,
+          19
+        ]
+      ],
+      "accuracy": 0.7375,
+      "macro_f1": 0.7180735022654807,
+      "ood_precision": 1.0,
+      "ood_recall": 0.475,
+      "false_reject_rate": 0.0
+    }
+  },
+  "development_product": {
+    "baseline": {
+      "n": 80,
+      "cm": [
+        [
+          49,
+          11
+        ],
+        [
+          0,
+          20
+        ]
+      ],
+      "accuracy": 0.8625,
+      "macro_f1": 0.8416981471487678,
+      "ood_precision": 0.6451612903225806,
+      "ood_recall": 1.0,
+      "false_reject_rate": 0.18333333333333332
+    },
+    "model_only": {
+      "n": 80,
+      "cm": [
+        [
+          59,
+          1
+        ],
+        [
+          4,
+          16
+        ]
+      ],
+      "accuracy": 0.9375,
+      "macro_f1": 0.9121072291804,
+      "ood_precision": 0.9411764705882353,
+      "ood_recall": 0.8,
+      "false_reject_rate": 0.016666666666666666
+    },
+    "candidate": {
+      "n": 80,
+      "cm": [
+        [
+          60,
+          0
+        ],
+        [
+          1,
+          19
+        ]
+      ],
+      "accuracy": 0.9875,
+      "macro_f1": 0.9830472557745285,
+      "ood_precision": 1.0,
+      "ood_recall": 0.95,
+      "false_reject_rate": 0.0
+    }
+  },
+  "challenge_product": {
+    "baseline": {
+      "n": 100,
+      "cm": [
+        [
+          37,
+          13
+        ],
+        [
+          1,
+          49
+        ]
+      ],
+      "accuracy": 0.86,
+      "macro_f1": 0.8579545454545454,
+      "ood_precision": 0.7903225806451613,
+      "ood_recall": 0.98,
+      "false_reject_rate": 0.26
+    },
+    "model_only": {
+      "n": 100,
+      "cm": [
+        [
+          49,
+          1
+        ],
+        [
+          8,
+          42
+        ]
+      ],
+      "accuracy": 0.91,
+      "macro_f1": 0.9095568284594513,
+      "ood_precision": 0.9767441860465116,
+      "ood_recall": 0.84,
+      "false_reject_rate": 0.02
+    },
+    "candidate": {
+      "n": 100,
+      "cm": [
+        [
+          50,
+          0
+        ],
+        [
+          1,
+          49
+        ]
+      ],
+      "accuracy": 0.99,
+      "macro_f1": 0.9899989998999901,
+      "ood_precision": 1.0,
+      "ood_recall": 0.98,
+      "false_reject_rate": 0.0
+    }
+  },
+  "challenge_by_group": {
+    "valid_short": {
+      "n": 10,
+      "baseline": 0,
+      "model_only": 9,
+      "candidate": 10
+    },
+    "valid_emotional_dialog": {
+      "n": 10,
+      "baseline": 10,
+      "model_only": 10,
+      "candidate": 10
+    },
+    "valid_neutral_dialog": {
+      "n": 10,
+      "baseline": 10,
+      "model_only": 10,
+      "candidate": 10
+    },
+    "valid_review": {
+      "n": 10,
+      "baseline": 10,
+      "model_only": 10,
+      "candidate": 10
+    },
+    "valid_mixed_format": {
+      "n": 10,
+      "baseline": 7,
+      "model_only": 10,
+      "candidate": 10
+    },
+    "invalid_noise": {
+      "n": 10,
+      "baseline": 10,
+      "model_only": 8,
+      "candidate": 10
+    },
+    "invalid_foreign": {
+      "n": 10,
+      "baseline": 10,
+      "model_only": 8,
+      "candidate": 10
+    },
+    "invalid_spam": {
+      "n": 10,
+      "baseline": 9,
+      "model_only": 6,
+      "candidate": 9
+    },
+    "invalid_code": {
+      "n": 10,
+      "baseline": 10,
+      "model_only": 10,
+      "candidate": 10
+    },
+    "invalid_fragments": {
+      "n": 10,
+      "baseline": 10,
+      "model_only": 10,
+      "candidate": 10
+    }
+  },
+  "v2_validation": {
+    "status": "COMPLETE",
+    "n": 33599,
+    "overall": {
+      "baseline": {
+        "rejected": 189,
+        "rate": 0.005625167415696896
+      },
+      "model_only": {
+        "rejected": 55,
+        "rate": 0.0016369534807583559
+      },
+      "candidate": {
+        "rejected": 29,
+        "rate": 0.0008631209262180422
+      }
+    },
+    "by_sentiment": {
+      "0": {
+        "n": 7739,
+        "baseline": {
+          "rejected": 26,
+          "rate": 0.003359607184390748
+        },
+        "model_only": {
+          "rejected": 11,
+          "rate": 0.0014213722703191626
+        },
+        "candidate": {
+          "rejected": 5,
+          "rate": 0.0006460783046905285
+        }
+      },
+      "1": {
+        "n": 17075,
+        "baseline": {
+          "rejected": 41,
+          "rate": 0.0024011713030746705
+        },
+        "model_only": {
+          "rejected": 6,
+          "rate": 0.0003513909224011713
+        },
+        "candidate": {
+          "rejected": 4,
+          "rate": 0.0002342606149341142
+        }
+      },
+      "2": {
+        "n": 8785,
+        "baseline": {
+          "rejected": 122,
+          "rate": 0.013887307911212293
+        },
+        "model_only": {
+          "rejected": 38,
+          "rate": 0.004325554923164485
+        },
+        "candidate": {
+          "rejected": 20,
+          "rate": 0.0022766078542970974
+        }
+      }
+    },
+    "by_source": {
+      "filtered": {
+        "n": 4096,
+        "baseline": {
+          "rejected": 21,
+          "rate": 0.005126953125
+        },
+        "model_only": {
+          "rejected": 5,
+          "rate": 0.001220703125
+        },
+        "candidate": {
+          "rejected": 0,
+          "rate": 0.0
+        }
+      },
+      "ru_sentiment_dataset_train": {
+        "n": 26469,
+        "baseline": {
+          "rejected": 152,
+          "rate": 0.005742566776228796
+        },
+        "model_only": {
+          "rejected": 47,
+          "rate": 0.0017756620952812724
+        },
+        "candidate": {
+          "rejected": 28,
+          "rate": 0.0010578412482526729
+        }
+      },
+      "ru_sentiment_dataset_validation": {
+        "n": 3034,
+        "baseline": {
+          "rejected": 16,
+          "rate": 0.005273566249176005
+        },
+        "model_only": {
+          "rejected": 3,
+          "rate": 0.000988793671720501
+        },
+        "candidate": {
+          "rejected": 1,
+          "rate": 0.0003295978905735003
+        }
+      }
+    },
+    "by_length": {
+      "(-1, 10]": {
+        "n": 2,
+        "baseline": {
+          "rejected": 1,
+          "rate": 0.5
+        },
+        "model_only": {
+          "rejected": 0,
+          "rate": 0.0
+        },
+        "candidate": {
+          "rejected": 0,
+          "rate": 0.0
+        }
+      },
+      "(10, 30]": {
+        "n": 250,
+        "baseline": {
+          "rejected": 70,
+          "rate": 0.28
+        },
+        "model_only": {
+          "rejected": 30,
+          "rate": 0.12
+        },
+        "candidate": {
+          "rejected": 7,
+          "rate": 0.028
+        }
+      },
+      "(100, 300]": {
+        "n": 10616,
+        "baseline": {
+          "rejected": 35,
+          "rate": 0.0032969103240391862
+        },
+        "model_only": {
+          "rejected": 4,
+          "rate": 0.00037678975131876413
+        },
+        "candidate": {
+          "rejected": 8,
+          "rate": 0.0007535795026375283
+        }
+      },
+      "(1000, 10000]": {
+        "n": 5897,
+        "baseline": {
+          "rejected": 5,
+          "rate": 0.0008478887569950823
+        },
+        "model_only": {
+          "rejected": 0,
+          "rate": 0.0
+        },
+        "candidate": {
+          "rejected": 0,
+          "rate": 0.0
+        }
+      },
+      "(30, 100]": {
+        "n": 1583,
+        "baseline": {
+          "rejected": 57,
+          "rate": 0.036007580543272265
+        },
+        "model_only": {
+          "rejected": 18,
+          "rate": 0.011370814908401769
+        },
+        "candidate": {
+          "rejected": 4,
+          "rate": 0.002526847757422615
+        }
+      },
+      "(300, 1000]": {
+        "n": 15251,
+        "baseline": {
+          "rejected": 21,
+          "rate": 0.0013769588879417743
+        },
+        "model_only": {
+          "rejected": 3,
+          "rate": 0.00019670841256311063
+        },
+        "candidate": {
+          "rejected": 10,
+          "rate": 0.0006556947085437021
+        }
+      }
+    },
+    "reasons": {
+      "baseline": {
+        "ok": 33410,
+        "mostly_latin": 12,
+        "low_vocab_coverage": 59,
+        "spam_caps": 44,
+        "model": 22,
+        "too_short": 29,
+        "too_few_word_tokens": 7,
+        "mostly_non_words": 2,
+        "spam_punctuation": 11,
+        "too_short_tokens": 3
+      },
+      "candidate": {
+        "ok": 33570,
+        "foreign_or_translit": 15,
+        "unknown_fragment": 7,
+        "model_and_low_coverage": 4,
+        "promotional_spam": 2,
+        "fragmented_letters": 1
+      }
+    },
+    "quantiles": {
+      "p50": 0.0143541444791209,
+      "p90": 0.13790883424134462,
+      "p95": 0.2422258568402301,
+      "p99": 0.6059832549855474
+    },
+    "seconds_this_invocation": 20.356850180000038,
+    "config": {
+      "archive_sha": "a89b314c4591530cc8566524a793c66284ffefff2d1e3f8d7d7d1e30da2806ae",
+      "manifest_sha": "6b77c12be084d73049717be709bfd10f60c002f55945a46cce53842a9ac74f61",
+      "baseline_sha": "76af3756f60038ccbac0f77ccaa68264293c195d9c5a40baf6df0b52ef727579",
+      "policy_sha": "e9f8e54cbbab4cd8d4c2b4a2313145b62de8e853b372b4ae0b9cf1b0ff5af31f",
+      "runner_sha": "d360c5d6b77e244a24ff5743489ddd0aa2a8bc92ad9cdb93bd0e1c45c690d553",
+      "batch": 512
+    }
+  },
+  "limitations": [
+    "New challenge authored by same evaluator before execution, deliberately balanced; not independent natural OOD or audio test.",
+    "Product label convention accepts meaningful Russian news, science and dialogue; foreign speech, code, noise and promotional spam rejected. Emoji-only treated as invalid.",
+    "Blank after cleaning counts as reject for metrics; API status invalid_input, not OOD.",
+    "Original OOD model training IDs unavailable; V2 Validation may overlap original fit. No Test V2 evaluated.",
+    "No retraining, thresholds unchanged, candidate not deployed; full Railway image compatibility not proven."
+  ]
+}

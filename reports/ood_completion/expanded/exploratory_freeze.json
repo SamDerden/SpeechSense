@@ -1,0 +1,33 @@
+{
+  "model": "combined_lr",
+  "selection_split": "validation",
+  "threshold": 0.5,
+  "criterion": "among tied perfect validation variants, prefer interpretable logistic model; threshold: FRR <=.005, max macro-F1, closest to .5; exploratory only",
+  "artifact_sha": "21da373dedfb066afdf17bf96701ac345058e69bdd5d76806084822aafcfd15b",
+  "split_manifest_sha": "bc5918ac6e64b4db05cde4af17eb04ae83df388c0eef42c48e8eb1a862ce7944",
+  "validation": {
+    "threshold": 0.5,
+    "cm": [
+      [
+        330,
+        0
+      ],
+      [
+        0,
+        90
+      ]
+    ],
+    "n": 420,
+    "macro_f1": 1.0,
+    "accuracy": 1.0,
+    "precision": 1.0,
+    "recall": 1.0,
+    "false_reject": 0.0,
+    "false_accept": 0.0,
+    "roc_auc": 1.0,
+    "ap": 1.0,
+    "brier": 0.020581270690247296,
+    "log_loss": 0.12471043060279954
+  },
+  "production_eligible": false
+}

@@ -1,0 +1,27 @@
+{
+  "filler": {
+    "n": 110,
+    "rejected": 0,
+    "rate": 0.0
+  },
+  "no_punctuation": {
+    "n": 110,
+    "rejected": 0,
+    "rate": 0.0
+  },
+  "omission": {
+    "n": 110,
+    "rejected": 0,
+    "rate": 0.0
+  },
+  "repetition": {
+    "n": 110,
+    "rejected": 0,
+    "rate": 0.0
+  },
+  "typo": {
+    "n": 110,
+    "rejected": 3,
+    "rate": 0.02727272727272727
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "baseline_portable": {
+    "sha256": "93dc7b80e2952f76fd0858fe4544362c1d803ce9c230f71b6fe6cfcf395cc341",
+    "bytes": 4212732,
+    "validation_rows": 33599,
+    "max_abs_probability_difference": 1.1102230246251565e-16,
+    "decisions_equal_on_validation": true,
+    "regression_rows": 180,
+    "regression_decisions_equal": true,
+    "load_seconds": 0.12070295500006978,
+    "batch_seconds": 4.825019481000027,
+    "single_latency_ms": {
+      "p50": 0.1652140000487634,
+      "p95": 0.398011349943772,
+      "p99": 0.5227383199689939
+    },
+    "sequential_seconds_80": 0.016171647000192024,
+    "parallel_seconds_80": 0.029153054999824235,
+    "checksum_negative_test": "PASS",
+    "restart_test": "PASS"
+  },
+  "combined_portable": {
+    "sha256": "044c06068965c9ed690bd1721e0400b94c3e6345981ee085f1484e80b67baded",
+    "bytes": 1448079,
+    "validation_rows": 420,
+    "max_abs_probability_difference": 0.0,
+    "decisions_equal": true
+  },
+  "runtime": "local Python 3.13 sklearn 1.8; target Docker not executed",
+  "peak_process_rss_kib": 664404,
+  "production_eligible": false
+}
