@@ -1,0 +1,13 @@
+{
+  "artifact": "ood_detector_baseline.pkl",
+  "sha256": "76af3756f60038ccbac0f77ccaa68264293c195d9c5a40baf6df0b52ef727579",
+  "bytes": 3716928,
+  "serialization": "pickle; trusted artifact only",
+  "saved_sklearn": "1.6.1",
+  "threshold": 0.85,
+  "weights_changed": false,
+  "storage": "Original owner-uploaded artifact and byte-identical local baseline copy; binary intentionally not published in the public repository.",
+  "candidate": "src/ood_policy_v2.py",
+  "policy_sha256": "e9f8e54cbbab4cd8d4c2b4a2313145b62de8e853b372b4ae0b9cf1b0ff5af31f",
+  "deployment": "not deployed"
+}

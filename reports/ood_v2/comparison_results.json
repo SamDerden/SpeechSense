@@ -1,0 +1,98 @@
+{
+  "challenge_product": {
+    "baseline": {
+      "cm": [
+        [
+          37,
+          13
+        ],
+        [
+          1,
+          49
+        ]
+      ],
+      "accuracy": 0.86,
+      "macro_f1": 0.8579545454545454
+    },
+    "model_only": {
+      "cm": [
+        [
+          49,
+          1
+        ],
+        [
+          8,
+          42
+        ]
+      ],
+      "accuracy": 0.91,
+      "macro_f1": 0.9095568284594513
+    },
+    "candidate": {
+      "cm": [
+        [
+          50,
+          0
+        ],
+        [
+          1,
+          49
+        ]
+      ],
+      "accuracy": 0.99,
+      "macro_f1": 0.9899989998999901
+    }
+  },
+  "development_product": {
+    "baseline": {
+      "cm": [
+        [
+          49,
+          11
+        ],
+        [
+          0,
+          20
+        ]
+      ],
+      "macro_f1": 0.8416981471487678
+    },
+    "model_only": {
+      "cm": [
+        [
+          59,
+          1
+        ],
+        [
+          4,
+          16
+        ]
+      ],
+      "macro_f1": 0.9121072291804
+    },
+    "candidate": {
+      "cm": [
+        [
+          60,
+          0
+        ],
+        [
+          1,
+          19
+        ]
+      ],
+      "macro_f1": 0.9830472557745285
+    }
+  },
+  "development_review_domain": {
+    "baseline": 0.6328532995727172,
+    "model_only": 0.6865951285981945,
+    "candidate": 0.7180735022654807
+  },
+  "validation_v2": {
+    "status": "NOT_COMPLETED",
+    "reason": "timeout"
+  },
+  "test_v2": "not evaluated",
+  "challenge_sha256": "b9ea5dc285e342a9a7dc181d1a115376c65387ed92cc12cbe921bcf7e3349b07"
+}
