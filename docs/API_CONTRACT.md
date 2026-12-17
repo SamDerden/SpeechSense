@@ -16,3 +16,6 @@
 - Ячейки 4–5: повторное определение API, нет OOD и распределения вероятностей.
 - Ячейка 6: file_id2 вместо file_id, неверный отступ finally, жёсткий localhost.
 - Исправления должны войти в новые server/ и telegram_bot/, оригинал сохраняется.
+
+## OOD — загрузка и мониторинг
+SPEECHSENSE_OOD_FORMAT=legacy-pickle (старый совместимый путь) или portable-v1, SPEECHSENSE_OOD_PATH и доверенный SPEECHSENSE_OOD_SHA256. Исследовательский JSON с production_eligible=false не запускается в production. Контрольные суммы, порядок классов и размерности проверяются при старте. При OOD sentiment не вызывается, probabilities=null; пустое после очистки invalid_input; ошибка ASR asr_error; недоступный runtime service_unavailable; ошибка вычисления model_error. /metrics содержит speechsense_ood_rejections_total{reason=...}, только фиксированные причины, без сырых текстов. /ready не выдаёт готовность полного продукта без ASR и sentiment. Прежняя схема JSON сохранена.
