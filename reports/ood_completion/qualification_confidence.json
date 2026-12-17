@@ -1,0 +1,108 @@
+{
+  "source": "reports/ood_completion/comparison_reproduced.json; expanded/synthetic_holdout_result.json",
+  "scope": "Recomputed counts and Wilson intervals from existing outputs; not a new experiment or independent validation. Independence of observations not established; template clustering makes Wilson descriptive.",
+  "overall": {
+    "baseline": {
+      "n": 33599,
+      "rejected": 189,
+      "rate": 0.005625167415696896,
+      "wilson95": [
+        0.004880033969463271,
+        0.00648333419357228
+      ]
+    },
+    "model_only": {
+      "n": 33599,
+      "rejected": 55,
+      "rate": 0.0016369534807583559,
+      "wilson95": [
+        0.001257949943863827,
+        0.0021299022102524707
+      ]
+    },
+    "candidate": {
+      "n": 33599,
+      "rejected": 29,
+      "rate": 0.0008631209262180422,
+      "wilson95": [
+        0.0006010545501556773,
+        0.0012393094231255418
+      ]
+    }
+  },
+  "by_sentiment": {
+    "0": {
+      "n": 7739,
+      "rejected": 5,
+      "rate": 0.0006460783046905285,
+      "wilson95": [
+        0.0002759966114129356,
+        0.0015116492927823323
+      ]
+    },
+    "1": {
+      "n": 17075,
+      "rejected": 4,
+      "rate": 0.0002342606149341142,
+      "wilson95": [
+        0.00009110303024960424,
+        0.0006022378412167315
+      ]
+    },
+    "2": {
+      "n": 8785,
+      "rejected": 20,
+      "rate": 0.0022766078542970974,
+      "wilson95": [
+        0.0014742873314959094,
+        0.0035140218815112017
+      ]
+    }
+  },
+  "short": {
+    "n": 252,
+    "passed": 245,
+    "rate": 0.9722222222222222,
+    "wilson95": [
+      0.9437829988023249,
+      0.9864806148319366
+    ],
+    "definition": "cleaned length <=30 characters on sentiment Validation V2; not a natural dialogue sample"
+  },
+  "synthetic": {
+    "precision": {
+      "success": 84,
+      "n": 84,
+      "ci": [
+        0.95626827158534,
+        0.9999999999999999
+      ]
+    },
+    "recall": {
+      "success": 84,
+      "n": 84,
+      "ci": [
+        0.95626827158534,
+        0.9999999999999999
+      ]
+    },
+    "false_reject": {
+      "rejected": 0,
+      "n": 330,
+      "ci": [
+        0,
+        0.011506835712569085
+      ]
+    },
+    "accuracy": {
+      "success": 414,
+      "n": 414,
+      "ci": [
+        0.9908064201395042,
+        1
+      ]
+    }
+  },
+  "negative_over_positive_rate_ratio": 9.718269778030734,
+  "minimum_independent_ID_zero_rejections_for_upper_wilson_0_005": 765
+}

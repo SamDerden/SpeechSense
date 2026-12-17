@@ -1,0 +1,74 @@
+{
+  "commit": "6216e42dbc376cbb473b7bcca5cff1fb5c4050a9",
+  "workflow_run": 50149570506,
+  "scope": "Synthetic actually fitted fixture; no real SpeechSense model artifact or live Telegram used.",
+  "python_job": {
+    "job_id": 154643283466,
+    "passed": 52,
+    "measurement": {
+      "rows": 19,
+      "batch_inference_seconds": 0.007974961000002168,
+      "batch_rules_seconds": 0.000005920999996078535,
+      "batch_throughput_rows_per_second": 2380.6892521408254,
+      "parity": {
+        "max_abs_probability_error": 0,
+        "decisions_equal": true,
+        "pass": true
+      },
+      "single_latency_ms": {
+        "p50": 0.5858530000040219,
+        "p95": 1.372345699991214,
+        "p99": 6.302349139997434
+      },
+      "single_throughput_rows_per_second": 1025.5713255440355,
+      "parallel_8_seconds": 0.023323142999998936,
+      "parallel_equal": true,
+      "peak_process_rss_kib": 394956,
+      "scope": "trained_synthetic_fixture_only",
+      "load_seconds": 0.0008948990000021695
+    }
+  },
+  "target_docker_job": {
+    "job_id": 154643283878,
+    "passed": 23,
+    "sklearn": "1.8.0",
+    "numpy": "1.26.4",
+    "measurement": {
+      "rows": 19,
+      "batch_inference_seconds": 0.0077856919999987895,
+      "batch_rules_seconds": 0.000007995000004257236,
+      "batch_throughput_rows_per_second": 2437.870548303078,
+      "parity": {
+        "max_abs_probability_error": 0,
+        "decisions_equal": true,
+        "pass": true
+      },
+      "single_latency_ms": {
+        "p50": 0.5797139999970113,
+        "p95": 1.2892239999928137,
+        "p99": 6.066668799994661
+      },
+      "single_throughput_rows_per_second": 1067.1597319070581,
+      "parallel_8_seconds": 0.02439028000000576,
+      "parallel_equal": true,
+      "peak_process_rss_kib": 156060,
+      "scope": "trained_synthetic_fixture_only",
+      "load_seconds": 0.000992986999989398
+    }
+  },
+  "railway": {
+    "server_sha": "cbfd666cb7d5f9e87659cf1bbdc113a668b62969",
+    "server_deployment": "7f667220-75cf-450e-aaa5-19fdb1aaeedb",
+    "bot_deployment": "9217ca20-098d-4b5e-9faa-c59f89178666",
+    "status": "SUCCESS (pinned previous revision, not candidate)",
+    "cpu_limit": 1,
+    "memory_limit_bytes": 1500000000,
+    "observed_previous_revision_peak_memory_bytes": 436830208,
+    "absent_required_variable_names": [
+      "SPEECHSENSE_OOD_SHA256",
+      "SPEECHSENSE_MODEL_VERSION",
+      "SPEECHSENSE_MODEL_MANIFEST_SHA256"
+    ],
+    "deployment_changed": false
+  }
+}
