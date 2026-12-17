@@ -1,10 +1,5 @@
 name: Реальная русская речь FLEURS и целевой Whisper INT8
 on:
-  push:
-    branches: [main]
-    paths:
-      - '.github/workflows/ood-fleurs-asr.yml'
-      - 'reports/ood_completion/external/collect_fleurs.py'
   workflow_dispatch:
 permissions:
   contents: read
