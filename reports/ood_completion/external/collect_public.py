@@ -103,21 +103,24 @@ def corpus(out,work):
     (out/'manifest.json').write_text(json.dumps(manifest,ensure_ascii=False,indent=2));print(json.dumps(manifest,ensure_ascii=False),flush=True)
 def audio(out,work):
     out.mkdir(exist_ok=True,parents=True);info=[]
-    cc=work/'rus_cc0.bz2'; aud=work/'rus_audio.bz2'
-    info.append(fetch(f'{ROOT}/rus/rus_sentences_CC0.tsv.bz2',cc,60_000_000))
+    cc=work/'rus_full.bz2'; aud=work/'rus_audio.bz2'
+    info.append(fetch(f'{ROOT}/rus/rus_sentences.tsv.bz2',cc,60_000_000))
     info.append(fetch(f'{ROOT}/rus/rus_sentences_with_audio.tsv.bz2',aud,10_000_000))
     sentences={}
     with bz2.open(cc,'rt',encoding='utf-8') as f:
         for l in f:
             p=l.rstrip('\n').split('\t')
             if len(p)>=3 and p[1]=='rus' and eligible(p[2]) and 2<=len(p[2].split())<=18:sentences[p[0]]=p[2]
-    choices=[]
+    choices=[]; license_counts=collections.Counter(); matched=0
     with bz2.open(aud,'rt',encoding='utf-8') as f:
         for l in f:
             p=l.rstrip('\n').split('\t')
+            if len(p)>=4:license_counts[p[3]]+=1
+            if len(p)>=4 and p[0] in sentences:matched+=1
             if len(p)>=5 and p[0] in sentences and (re.search(r'CC[ -]?(BY|0)',p[3],re.I) or re.search(r'creativecommons\.org/(?:licenses/by/|publicdomain/zero/)',p[3],re.I)) and not re.search(r'ND|NC',p[3],re.I):
                 choices.append(p[:5])
-    rows=[];speakers=collections.Counter();used=set()
+    print('AUDIO_ELIGIBLE',len(choices),'matched',matched,'license_counts',dict(license_counts),flush=True)
+    rows=[];speakers=collections.Counter();used=set();failures=collections.Counter()
     for i,a,user,license,attribution in sorted(choices,key=lambda p:h(SALT+'|audio|'+p[0]+'|'+p[1])):
         if i in used or speakers[user]>=3:continue
         path=out/f'{a}.mp3'
@@ -125,12 +128,14 @@ def audio(out,work):
             source=fetch(f'https://tatoeba.org/audio/download/{a}',path,4_000_000)
             duration=float(subprocess.check_output(['ffprobe','-v','error','-show_entries','format=duration','-of','default=noprint_wrappers=1:nokey=1',str(path)],text=True))
             if not 0.6<=duration<=18:continue
-        except Exception:continue
+        except Exception as e:
+            failures[type(e).__name__]+=1
+            continue
         speakers[user]+=1;used.add(i)
         rows.append({'sentence_id':i,'audio_id':a,'reference':sentences[i],'path':f'/bench/{a}.mp3','seconds':duration,
             'license':license,'attribution_url':attribution,'audio_sha256':source['sha256']})
         if len(rows)>=18:break
-    if len(rows)<5:raise RuntimeError('Insufficient license-verified real speech recordings')
+    if len(rows)<5:raise RuntimeError(f'Insufficient license-verified real speech recordings: {len(rows)}; failures {dict(failures)}')
     (out/'fixture.json').write_text(json.dumps(rows,ensure_ascii=False,indent=2))
     print('REAL_AUDIO_FIXTURE',len(rows),'groups',len(speakers),flush=True)
 if __name__=='__main__':

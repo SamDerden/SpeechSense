@@ -4,6 +4,8 @@ on:
     branches: [main]
     paths:
       - '.github/workflows/ood-natural-evidence.yml'
+      - 'reports/ood_completion/external/collect_public.py'
+      - 'reports/ood_completion/external/real_audio.py'
   workflow_dispatch:
 permissions:
   contents: read

@@ -1,5 +1,5 @@
 """Run real Tatoeba speech in the exact target image, with the verified Whisper CT2 bundle.
-No private user records; only licensed source sentence IDs, aggregate, and transcripts derived from CC0 text.
+No private user records; only licensed source sentence IDs and aggregate error metrics.
 """
 import argparse,json,os,time,resource,re,sys
 from pathlib import Path
@@ -22,12 +22,12 @@ rows=[]
 for item in json.loads(Path(a.fixture).read_text()):
     t=time.monotonic();pred=recognize(item['path']);elapsed=time.monotonic()-t
     ref=words(item['reference'])
-    rows.append({**{k:v for k,v in item.items() if k!='path'},'transcript':pred,'elapsed_seconds':elapsed,'reference_words':len(ref),'word_errors':edit(ref,words(pred)),'empty':not bool(pred.strip())})
-r={'scope':'real human read speech from Tatoeba CC0 text; not spontaneous or Telegram',
+    rows.append({**{k:v for k,v in item.items() if k not in ('path','reference')},'elapsed_seconds':elapsed,'reference_words':len(ref),'word_errors':edit(ref,words(pred)),'empty':not bool(pred.strip())})
+r={'scope':'real human read speech from Tatoeba licensed text; not spontaneous or Telegram',
    'model_sha':a.sha,'source_sha':a.source_sha,'n':len(rows),'empty':sum(x['empty'] for x in rows),'load_seconds':load,
    'micro_wer':sum(x['word_errors'] for x in rows)/sum(x['reference_words'] for x in rows),
    'rtf':sum(x['elapsed_seconds'] for x in rows)/sum(x['seconds'] for x in rows),'peak_rss_mib':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024}
 out=Path(a.out);out.mkdir(parents=True,exist_ok=True)
 (out/'asr_real_summary.json').write_text(json.dumps(r,indent=2,ensure_ascii=False))
-(out/'asr_real_public_transcripts.json').write_text(json.dumps(rows,indent=2,ensure_ascii=False))
+(out/'asr_real_public_per_record.json').write_text(json.dumps(rows,indent=2,ensure_ascii=False))
 print('REAL_ASR_SUMMARY',json.dumps(r),flush=True)
