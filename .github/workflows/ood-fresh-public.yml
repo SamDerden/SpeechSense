@@ -1,0 +1,22 @@
+name: OOD fresh public corpus (no private inputs)
+on:
+  push:
+    branches: ['fix/ood-fresh-cycle-20261218']
+    paths: ['reports/ood_completion/external/collect_fresh.py', '.github/workflows/ood-fresh-public.yml']
+permissions:
+  contents: read
+jobs:
+  collect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python reports/ood_completion/external/collect_fresh.py --out fresh-public --work fresh-source
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fresh-public-ood-corpus
+          path: fresh-public/
+          retention-days: 1
