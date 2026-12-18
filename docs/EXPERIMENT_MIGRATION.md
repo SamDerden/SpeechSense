@@ -2,7 +2,7 @@
 
 Ни один исходный эксперимент не удаляется из-за низких метрик, дублирования идеи или реорганизации. Сохраняются код, порядок ячеек, гиперпараметры, seed, выводы, графики, метрики, ошибки запуска и ссылки на веса. Исходники неизменны; адаптированные версии отдельно. Не выдавать восстановленный код за оригинал. Не публиковать персональные данные, токены и материалы без прав публикации.
 
-Источники: WebArchive ru_sentiment_pipeline_adapted_gzip_robust; Трансформеры; Обработка естественного языка. Тест TTS; Google Colab (архив страницы входа, содержимое недоступно). Оригинальные Colab: https://colab.research.google.com/drive/1E_1vjOMYKR2llJmLGfEf3htQW2YUfyBC ; https://colab.research.google.com/drive/1VwnuHub6WizppBC0KRaHjF9hESAYbyJb ; https://colab.research.google.com/drive/1Q6nLxjPtX_qcTDywMlahooNajdFi56gc ; https://colab.research.google.com/drive/1Fj5aD7agSXCyigYYvlcPv_BX7aXdKxoH .
+Источники: WebArchive ru_sentiment_pipeline_adapted_gzip_robust; Трансформеры; Обработка естественного языка. Тест TTS; Google Colab (архив страницы входа, содержимое недоступно). Оригинальные Colab: https://colab.research.google.com/drive/1E_1vjOMYKR2llJmLGfEf3htQW2YUfyBC ; https://colab.research.google.com/drive/1Q6nLxjPtX_qcTDywMlahooNajdFi56gc ; https://colab.research.google.com/drive/1Fj5aD7agSXCyigYYvlcPv_BX7aXdKxoH .
 
 Предварительно подтверждены по отображённому содержимому архивов:
 - EDA и предобработка, BoW, binary BoW, TF-IDF, word/char n-grams.
@@ -14,7 +14,9 @@
 Для каждого эксперимента: ID, source notebook, cell/section, model, preprocessing, dataset/split, hyperparameters, training settings, metrics, outputs, artifact, status (original / recovered / reproduced / blocked). Отдельно хранить исторические validation-результаты и новые test-результаты. Не считать перенос завершённым до сверки всех ячеек с оригинальными ipynb. WebArchive не гарантирует наличие всех ячеек и выходов.
 
 
-## Карта активной серии (16.12.2026)
+## Историческая карта переноса (16.12.2026)
+
+Действующий вход трансформеров V2 — [Kaggle V5](https://www.kaggle.com/code/samderden/speechsense-transformers-v2-v4). Эта таблица фиксирует перенос исходных ячеек и не подтверждает, что перечисленные эксперименты полностью обучены. [Текущий протокол запуска](REPRODUCIBILITY.md).
 
 Оригинальные шесть ipynb в корне не изменены. В 02/03/04 сохранены 35/99/112 ранее перенесённых ячеек в исторических приложениях. Raw-ячейки исключены из Run All намеренно; исполняемые разделы используют общий V1 и реальный runner. Полная поячеечная сверка ещё не принята.
 
@@ -39,7 +41,7 @@
 | Трансформеры 13 | TF-IDF 15k, LogReg, SVC, NB | transformer_classic_* |
 | Исходный pipeline 42–46 | Optuna, FastText supervised | classical_runner |
 | Исходный pipeline 47–48 | CNN Kim v4 | neural_runner; усреднение top-5 checkpoint остаётся отдельной задачей |
-| Исходный pipeline 49–53 | Межсемейные ансамбли | 05; stacking требует OOF |
+| Исходный pipeline 49–53 | Методика межсемейных ансамблей | 05: код/исследовательские материалы, завершённый межсемейный ансамбль не заявлен |
 | Исходный pipeline 54–59 | OOD, 10 источников, каскад | 07 |
 | ru_sentiment_research_FINAL 34–127 | Нейросети и модификации | neural_runner EXPERIMENTS (18) |
 | Оригинал ASR/TTS и Bot+Server | Whisper, gTTS, сервер, бот | 06, server, telegram_bot |
