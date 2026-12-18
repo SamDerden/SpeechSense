@@ -16,11 +16,10 @@ DEMO_MODE_VALUE = "private-demo"
 def demo_config(env):
     if env.get("SPEECHSENSE_BACKEND_DEMO_MODE") != "1":
         raise ValueError("Private demo requires explicit backend opt-in")
-    if env.get("RAILWAY_ENVIRONMENT_NAME") not in {"staging", "speechsense-demo"}:
-        raise ValueError("Private demo requires an isolated Railway environment")
-    domain = env.get("RAILWAY_PRIVATE_DOMAIN", "")
-    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*\.railway\.internal", domain):
-        raise ValueError("Private Railway network required")
+    if not env.get("RAILWAY_ENVIRONMENT_NAME") or env.get("RAILWAY_SERVICE_NAME") != "speechsense-demo":
+        raise ValueError("Private demo requires a separate speechsense-demo Railway service")
+    if env.get("RAILWAY_PRIVATE_DOMAIN") != "speechsense-demo.railway.internal":
+        raise ValueError("Expected private speechsense-demo Railway DNS")
     if env.get("RAILWAY_PUBLIC_DOMAIN") or env.get("RAILWAY_STATIC_URL"):
         raise ValueError("Public domain is forbidden for the private demo")
     if env.get("SPEECHSENSE_ASR_ONLY_ENABLED", "0") != "0":
