@@ -130,16 +130,54 @@ def render_result(result):
     return 'Результат анализа\n\nТекст: '+text+'\nТональность: '+LABELS[sentiment]+'\nУверенность: '+f'{p[sentiment]:.1%}'+'\n\n'+'\n'.join(f'{LABELS[k]}: {p[k]:.1%}' for k in LABELS)
 
 
+def demo_allowlist(mode, raw_ids):
+    """Enable a private demo only via explicit, valid deployment config."""
+    if mode == '0':
+        return None
+    if mode != '1':
+        raise ValueError('SPEECHSENSE_TELEGRAM_DEMO_MODE must be 0 or 1')
+    values = [value.strip() for value in raw_ids.split(',')]
+    if len(values) > 100 or any(
+        not value.isascii() or not value.isdecimal() or not 1 <= len(value) <= 16
+        or not 0 < int(value) < 2**52
+        for value in values
+    ):
+        raise ValueError('Private demo requires 1–100 valid Telegram user IDs')
+    return frozenset(map(int, values))
+
+
+def demo_allows_message(message, allowlist):
+    if allowlist is None:
+        return True
+    sender = getattr(message, 'from_user', None)
+    chat = getattr(message, 'chat', None)
+    return (
+        sender is not None
+        and not getattr(sender, 'is_bot', True)
+        and type(sender.id) is int
+        and sender.id in allowlist
+        and getattr(chat, 'type', None) == 'private'
+        and getattr(chat, 'id', None) == sender.id
+    )
+
+
 async def main():
     from aiogram import Bot, Dispatcher, F
     from aiogram.filters import CommandStart
     import aiohttp
+    allowlist=demo_allowlist(os.environ.get('SPEECHSENSE_TELEGRAM_DEMO_MODE', '0'),
+                             os.environ.get('SPEECHSENSE_TELEGRAM_DEMO_USER_IDS', ''))
     token=os.environ['BOT_TOKEN']
     base=os.environ['SPEECHSENSE_SERVER_URL'].rstrip('/')
     if not base.startswith(('http://','https://')):
         raise ValueError('Invalid server URL')
     bot=Bot(token=token)
     dp=Dispatcher()
+    if allowlist is not None:
+        # Root observer filter applies before /start, voice/audio, text or future handlers.
+        async def allow_private_demo(message):
+            return demo_allows_message(message, allowlist)
+        dp.message.filter(allow_private_demo)
     seen=set()
     order=deque()
     queue=RequestQueue()
