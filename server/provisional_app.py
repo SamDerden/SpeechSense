@@ -7,17 +7,15 @@ from server.app import create_app, load_asr, load_runtime
 from server.voice_guard import guarded_voice_transcript
 from src.ood_portable import PortableOOD
 
-PROFILE = "public-provisional-char-c8-tiny2-v1"
-HEADER = "X-SpeechSense-Mode"
-ROOT = "/models/" + PROFILE
-OOD_SHA = "cba4fdb07f7402fcc2d57c1b1bf9e8d82b7dc110ea192a914d451888cc4dd3cf"
-OOD_THRESHOLD = 0.2750000000000001
-SENTIMENT_VERSION = "temporary-seara-rubert-tiny2-ad9be386"
-SENTIMENT_MANIFEST = "e5243fb05f0695388b39bdce8abdef7877b24f89ee26d7adbc5e31db5cc03c08"
-ASR_VERSION = "whisper-small-973afd2-ct2-int8"
+from server.provisional_pins import (
+    ASR_VERSION, HEADER, IMAGE_ROOT, OOD_SHA, OOD_THRESHOLD, PROFILE, ROOT,
+    SENTIMENT_MANIFEST, SENTIMENT_VERSION, model_paths,
+)
 
 
 def validate_profile(env):
+    selected_root = env.get("SPEECHSENSE_PROVISIONAL_ARTIFACT_ROOT", ROOT)
+    ood_path, sentiment_path = model_paths(selected_root)
     exact = {
         "SPEECHSENSE_RELEASE_PROFILE": PROFILE,
         "RAILWAY_SERVICE_NAME": "server",
@@ -25,9 +23,9 @@ def validate_profile(env):
         "SPEECHSENSE_ASR_ONLY_ENABLED": "0",
         "SPEECHSENSE_ASR_BACKEND": "ct2-int8",
         "SPEECHSENSE_OOD_FORMAT": "portable-v1",
-        "SPEECHSENSE_OOD_PATH": ROOT + "/ood-char-c8.json",
+        "SPEECHSENSE_OOD_PATH": ood_path,
         "SPEECHSENSE_OOD_SHA256": OOD_SHA,
-        "SPEECHSENSE_MODEL_DIR": ROOT + "/sentiment",
+        "SPEECHSENSE_MODEL_DIR": sentiment_path,
         "SPEECHSENSE_MODEL_VERSION": SENTIMENT_VERSION,
         "SPEECHSENSE_MODEL_MANIFEST_SHA256": SENTIMENT_MANIFEST,
     }

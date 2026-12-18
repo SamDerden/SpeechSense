@@ -1,0 +1,17 @@
+# Use only with a private context made by server.stage_provisional_build.
+FROM python:3.11-slim
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 HF_HUB_OFFLINE=1 TRANSFORMERS_OFFLINE=1
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg && rm -rf /var/lib/apt/lists/* && useradd --create-home --uid 10001 speechsense
+COPY server/requirements.txt /tmp/requirements.txt
+RUN pip install --no-cache-dir --upgrade pip==26.2 setuptools==84.1.0 && pip install --no-cache-dir torch==2.13.0 --index-url https://download.pytorch.org/whl/cpu && pip install --no-cache-dir -r /tmp/requirements.txt && pip check
+COPY server/ server/
+COPY src/ src/
+COPY --chown=0:0 private-provisional-models/public-provisional-char-c8-tiny2-v1/ /app/private-provisional-models/public-provisional-char-c8-tiny2-v1/
+RUN python -c "from server.stage_provisional_build import verify_bundle; from server.provisional_pins import IMAGE_ROOT; verify_bundle(IMAGE_ROOT)" \
+    && find /app/private-provisional-models -type d -exec chmod 0555 {} + \
+    && find /app/private-provisional-models -type f -exec chmod 0444 {} +
+USER 10001
+EXPOSE 8000
+HEALTHCHECK --interval=30s --timeout=5s --start-period=60s CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:'+os.environ.get('PORT','8000')+'/ready',timeout=3)"
+CMD ["python","-m","server.provisional_app"]

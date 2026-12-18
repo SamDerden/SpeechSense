@@ -105,3 +105,16 @@ class PublicProvisionalTests(unittest.TestCase):
         }.items():
             with self.subTest(text=text):
                 self.assertEqual(expected, guarded_voice_transcript(text))
+
+    def test_only_exact_coherent_private_image_paths(self):
+        image = {"SPEECHSENSE_PROVISIONAL_ARTIFACT_ROOT": p.IMAGE_ROOT,
+                 "SPEECHSENSE_MODEL_DIR": p.IMAGE_ROOT + "/sentiment",
+                 "SPEECHSENSE_OOD_PATH": p.IMAGE_ROOT + "/ood-char-c8.json"}
+        p.validate_profile(self.config() | image)
+        for replacement in [
+            {"SPEECHSENSE_PROVISIONAL_ARTIFACT_ROOT": "/app/arbitrary"},
+            {"SPEECHSENSE_MODEL_DIR": p.ROOT + "/sentiment"},
+            {"SPEECHSENSE_OOD_PATH": p.IMAGE_ROOT + "/../ood-char-c8.json"},
+        ]:
+            with self.subTest(replacement=replacement), self.assertRaises(ValueError):
+                p.validate_profile(self.config() | image | replacement)
