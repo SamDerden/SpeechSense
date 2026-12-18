@@ -20,6 +20,9 @@ MAX_PENDING = 4
 AUDIO_REQUEST_TIMEOUT = 300
 QUEUE_WAIT_TIMEOUT = 180
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+if not logger.hasHandlers():
+    logger.addHandler(logging.StreamHandler())
 
 
 class QueueFull(RuntimeError):
@@ -239,17 +242,19 @@ async def main():
                     result=await response.json()
                     if not isinstance(result,dict):
                         raise ValueError('Invalid server response')
-                logger.info('BOT_API_RESULT route=%s status=%s seconds=%.3f',endpoint,
-                    result.get('status') if result.get('status') in ERRORS or result.get('status')=='ok' else 'unknown',
-                    time.monotonic()-started)
-                return render_result(result)
+                data_status=result.get('status')
+                status=data_status if isinstance(data_status,str) and (data_status in ERRORS or data_status=='ok') else 'model_error'
+                logger.info('BOT_API_RESULT route=%s status=%s seconds=%.3f',endpoint,status,time.monotonic()-started)
+                return render_result(result),status
             except asyncio.TimeoutError:
                 logger.warning("BOT_API_TIMEOUT route=%s",endpoint)
-                return 'Время обработки истекло. Попробуйте отправить более короткую запись.'
+                return 'Время обработки истекло. Попробуйте отправить более короткую запись.','timeout'
             except (aiohttp.ClientError,ValueError) as exc:
                 logger.warning("BOT_API_FAILURE route=%s category=%s",endpoint,type(exc).__name__)
-                return ERRORS['service_unavailable']
+                return ERRORS['service_unavailable'],'service_unavailable'
         async def handle(message, item=None):
+            started=time.monotonic()
+            route='text' if item is None else 'audio'
             progress=None
             demo=is_demo(message)
             request_queue=demo_queue if demo else queue
@@ -266,26 +271,40 @@ async def main():
                             await bot.download(item,destination=data)
                             form=aiohttp.FormData()
                             form.add_field('file',data.getvalue(),filename='input.audio',content_type='application/octet-stream')
-                            reply=await request_result('/v1/predict/audio',timeout=audio_request_timeout(item.duration),demo=demo,data=form)
+                            reply,status=await request_result('/v1/predict/audio',timeout=audio_request_timeout(item.duration),demo=demo,data=form)
                     else:
-                        reply=await request_result('/v1/predict/text',demo=demo,json={'text':message.text})
+                        reply,status=await request_result('/v1/predict/text',demo=demo,json={'text':message.text})
             except QueueFull:
+                status='queue_full'
                 reply='Очередь заполнена. Повторите отправку после завершения предыдущих сообщений.'
             except QueueWaitTimeout:
+                status='queue_timeout'
                 reply='Очередь занята слишком долго. Попробуйте ещё раз позже.'
             except AudioTooLarge:
+                status='invalid_input'
                 reply=ERRORS['invalid_input']
             except Exception as exc:
                 logger.warning('BOT_PROCESSING_FAILURE category=%s',type(exc).__name__)
+                status='service_unavailable'
                 reply=ERRORS['service_unavailable']
-            await finish_progress(message,progress,(DEMO_BANNER if demo else '')+reply)
+            try:
+                await finish_progress(message,progress,(DEMO_BANNER if demo else '')+reply)
+            except Exception:
+                status='delivery_error'
+                raise
+            finally:
+                logger.info('BOT_E2E_RESULT route=%s demo=%s status=%s seconds=%.3f',
+                            route,int(demo),status,time.monotonic()-started)
         @dp.message(F.voice | F.audio)
         async def audio(message):
             if not remember(message):
                 return
             item=message.voice or message.audio
             if (item.file_size is not None and item.file_size>MAX_AUDIO) or item.duration>MAX_AUDIO_SECONDS:
+                started=time.monotonic()
                 await message.reply(ERRORS['invalid_input'])
+                logger.info('BOT_E2E_RESULT route=audio demo=%s status=invalid_input seconds=%.3f',
+                            int(is_demo(message)),time.monotonic()-started)
                 return
             await handle(message,item)
         @dp.message(F.text)
