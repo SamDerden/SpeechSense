@@ -174,6 +174,18 @@ def demo_allows_message(message, allowlist):
     )
 
 
+PROVISIONAL_PROFILE = 'public-provisional-char-c8-tiny2-v1'
+PROVISIONAL_BANNER = '🧪 Предварительная версия анализа\n\n'
+
+
+def result_for_route(result, *, demo, profile):
+    text = render_result(result)
+    if (not demo and profile == PROVISIONAL_PROFILE
+            and result.get('status') in ('ok', 'ood')):
+        return PROVISIONAL_BANNER + text
+    return text
+
+
 DEMO_BANNER = 'Демо-режим · не production\n\n'
 
 
@@ -239,13 +251,14 @@ async def main():
                 async with session.post(target+endpoint,timeout=aiohttp.ClientTimeout(total=timeout,connect=15),**options,**kwargs) as response:
                     if demo and response.headers.get('X-SpeechSense-Mode')!='private-demo':
                         raise ValueError('Private demo backend marker missing')
+                    profile=response.headers.get('X-SpeechSense-Mode')
                     result=await response.json()
                     if not isinstance(result,dict):
                         raise ValueError('Invalid server response')
                 data_status=result.get('status')
                 status=data_status if isinstance(data_status,str) and (data_status in ERRORS or data_status=='ok') else 'model_error'
                 logger.info('BOT_API_RESULT route=%s status=%s seconds=%.3f',endpoint,status,time.monotonic()-started)
-                return render_result(result),status
+                return result_for_route(result,demo=demo,profile=profile),status
             except asyncio.TimeoutError:
                 logger.warning("BOT_API_TIMEOUT route=%s",endpoint)
                 return 'Время обработки истекло. Попробуйте отправить более короткую запись.','timeout'

@@ -1,0 +1,94 @@
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from server import provisional_app as p
+from server.app import load_ood_component
+
+
+class PublicProvisionalTests(unittest.TestCase):
+    def config(self):
+        return {
+            "SPEECHSENSE_RELEASE_PROFILE": p.PROFILE,
+            "RAILWAY_SERVICE_NAME": "server",
+            "RAILWAY_PRIVATE_DOMAIN": "server.railway.internal",
+            "SPEECHSENSE_ASR_ONLY_ENABLED": "0",
+            "SPEECHSENSE_ASR_BACKEND": "ct2-int8",
+            "SPEECHSENSE_ASR_DIR": "/models/whisper-ct2",
+            "SPEECHSENSE_ASR_MANIFEST_SHA256": "a" * 64,
+            "SPEECHSENSE_ASR_SOURCE_MANIFEST_SHA256": "b" * 64,
+            "SPEECHSENSE_OOD_FORMAT": "portable-v1",
+            "SPEECHSENSE_OOD_PATH": p.ROOT + "/ood-char-c8.json",
+            "SPEECHSENSE_OOD_SHA256": p.OOD_SHA,
+            "SPEECHSENSE_MODEL_DIR": p.ROOT + "/sentiment",
+            "SPEECHSENSE_MODEL_VERSION": p.SENTIMENT_VERSION,
+            "SPEECHSENSE_MODEL_MANIFEST_SHA256": p.SENTIMENT_MANIFEST,
+        }
+
+    def test_exact_private_railway_service(self):
+        p.validate_profile(self.config())
+        for variable, value in {
+            "SPEECHSENSE_RELEASE_PROFILE": "",
+            "RAILWAY_SERVICE_NAME": "speechsense-demo",
+            "RAILWAY_PRIVATE_DOMAIN": "speechsense-demo.railway.internal",
+            "RAILWAY_PUBLIC_DOMAIN": "public.example",
+            "SPEECHSENSE_BACKEND_DEMO_MODE": "1",
+            "SPEECHSENSE_ASR_ONLY_ENABLED": "1",
+            "SPEECHSENSE_ASR_MANIFEST_SHA256": "",
+            "SPEECHSENSE_MODEL_VERSION": "not-approved",
+            "SPEECHSENSE_MODEL_MANIFEST_SHA256": "c" * 64,
+            "SPEECHSENSE_OOD_SHA256": "c" * 64,
+            "SPEECHSENSE_OOD_FORMAT": "legacy-pickle",
+            "SPEECHSENSE_OOD_PATH": "/models/other.json",
+        }.items():
+            with self.subTest(variable=variable), self.assertRaises(ValueError):
+                p.validate_profile(self.config() | {variable: value})
+
+    def test_exact_ood_and_default_research_gate(self):
+        reason = lambda _: None
+        artifact = SimpleNamespace(production_eligible=False, policy="model_only",
+                                   threshold=p.OOD_THRESHOLD, reason=reason)
+        with patch.object(p.PortableOOD, "load", return_value=artifact) as loader:
+            self.assertIs(p.load_provisional_ood("ood.json", p.OOD_SHA, "portable-v1"), reason)
+            loader.assert_called_once_with("ood.json", p.OOD_SHA)
+            with self.assertRaisesRegex(ValueError, "no production approval"):
+                load_ood_component("ood.json", p.OOD_SHA, "portable-v1")
+            with self.assertRaises(ValueError):
+                p.load_provisional_ood("ood.json", "a" * 64, "portable-v1")
+            with self.assertRaises(ValueError):
+                p.load_provisional_ood("ood.json", p.OOD_SHA, "legacy-pickle")
+            artifact.threshold = .5
+            with self.assertRaises(ValueError):
+                p.load_provisional_ood("ood.json", p.OOD_SHA, "portable-v1")
+
+    def test_missing_models_refuse_startup(self):
+        from fastapi.testclient import TestClient
+        with patch.dict("os.environ", self.config(), clear=True), patch.object(p, "load_runtime", return_value=None):
+            with self.assertRaisesRegex(RuntimeError, "failed all-model readiness"):
+                with TestClient(p.create_provisional_app()):
+                    pass
+
+    def test_matching_runtime_is_labelled_and_ready(self):
+        from fastapi.testclient import TestClient
+        runtime = SimpleNamespace(asr=None, mood=None, model_version=p.SENTIMENT_VERSION,
+                                  sentiment_artifact_sha=p.SENTIMENT_MANIFEST, ood_artifact_sha=p.OOD_SHA,
+                                  ood_artifact_version="portable-v1-char-c8")
+        def asr(_):
+            return "sample"
+        asr.loaded_identity = (p.ASR_VERSION, "a" * 64)
+        with (patch.dict("os.environ", self.config(), clear=True),
+              patch.object(p, "load_runtime", return_value=runtime),
+              patch("server.app.load_asr", return_value=asr)):
+            with TestClient(p.create_provisional_app()) as client:
+                ready = client.get("/ready")
+                self.assertEqual(200, ready.status_code)
+                self.assertEqual(p.PROFILE, ready.headers[p.HEADER])
+                self.assertIs(ready.json()["asr_only_available"], False)
+
+    def test_telegram_provisional_label_without_relabeling_demo(self):
+        from telegram_bot.bot import PROVISIONAL_BANNER, result_for_route
+        result = {"status": "ood", "text": "код"}
+        self.assertTrue(result_for_route(result, demo=False, profile=p.PROFILE).startswith(PROVISIONAL_BANNER))
+        self.assertFalse(result_for_route(result, demo=True, profile=p.PROFILE).startswith(PROVISIONAL_BANNER))
+        self.assertFalse(result_for_route(result, demo=False, profile=None).startswith(PROVISIONAL_BANNER))
+        self.assertFalse(result_for_route({"status": "timeout"}, demo=False, profile=p.PROFILE).startswith(PROVISIONAL_BANNER))
