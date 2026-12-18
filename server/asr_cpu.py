@@ -82,15 +82,18 @@ def convert(source, stage, source_sha):
     return sha
 
 
-def load_cpu_asr(root, expected_sha, source_sha, threads=1):
+def load_cpu_asr(root, expected_sha, source_sha, threads=1, *, demo_repeat_guard=False):
     verify_ct2(root,expected_sha,source_sha)
     from faster_whisper import WhisperModel
     model=WhisperModel(str(root),device="cpu",compute_type="int8",cpu_threads=threads,
                        num_workers=1,local_files_only=True)
     def recognize(samples):
+        # The rehearsal decoder suppresses repeated token phrases and prevents a
+        # corrupted previous segment from priming later segments. No text is cut.
+        repeat_options = {"no_repeat_ngram_size": 4} if demo_repeat_guard else {}
         segments,_=model.transcribe(samples,language="ru",task="transcribe",
             beam_size=5,best_of=5,temperature=0.0,without_timestamps=False,
-            condition_on_previous_text=True,vad_filter=False)
+            condition_on_previous_text=not demo_repeat_guard,vad_filter=False,**repeat_options)
         return " ".join(segment.text.strip() for segment in segments if segment.text.strip()).strip()
     return recognize
 
