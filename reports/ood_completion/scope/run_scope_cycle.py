@@ -63,6 +63,7 @@ assert np.array_equal(svd,(svp>base).astype(int))
 svps=model.predict_proba(sv.clean.to_numpy()[ss].tolist())[:,1]
 assert np.max(np.abs(svps-svp[ss]))<1e-12
 
+
 # No access to either external OOD Test or sentiment Test. Compare on hashed group split of frozen external Development validation.
 # The independently authored challenge is model-blind at specification; output is not natural acceptance.
 from sklearn.pipeline import FeatureUnion, Pipeline
@@ -152,7 +153,10 @@ for k,s in [('c8',dp),('rules_c8',rp),('train_lr',q),('guarded_blend',combo)]:
 print('PREREG_SPLITS',json.dumps({'train_for_lr':len(train_text),'tune_groups':len(set(v[tune].group_id)),'holdout_groups':len(set(v[test].group_id)),'holdout_n':int(test.sum()),'matched_group_hash':h('|'.join(sorted(set(v[test].group_id.astype(str))))),'fit_s':round(fit_s,2)}),flush=True)
 ch_t=[pp['clean_text'](x[1]) for x in challenge];ch_y=np.array([x[2] for x in challenge]); bm=ch_y!=2; ch_p=model.predict_proba(ch_t)[:,1]; ch_q=ml(ch_t)
 ct={'c8':ch_p,'rules_c8':byrules(ch_t,ch_p),'train_lr':ch_q,'guarded_blend':byrules(ch_t,.48*ch_p+.52*ch_q)}
-st=sv.clean.tolist();st0=time.monotonic();sv_new=ml(st);score_sec=time.monotonic()-st0
+ss_all=ss.copy(); sy_all=sy.copy()
+st_all=sv.clean.tolist(); st=[t for t,keep in zip(st_all,ss_all) if keep]
+base_all=svp.copy(); svp=svp[ss_all]; sy=sy[ss_all]; ss=np.ones(len(st),dtype=bool)
+st0=time.monotonic();sv_new=ml(st);score_sec=time.monotonic()-st0
 srp=byrules(st,svp); sm={'c8':svp,'rules_c8':srp,'train_lr':sv_new,'guarded_blend':byrules(st,.48*svp+.52*sv_new)}
 for k,(t,z) in opt.items():
  if t is None: print(k,'NO_TUNED_THRESHOLD_SATISFIED',flush=True);continue
@@ -162,5 +166,15 @@ for k,(t,z) in opt.items():
  meeting=pp['clean_text']('Встреча в три часа'); meetp=float(model.predict_proba([meeting])[0,1]); meetq=float(ml([meeting])[0])
  meet={'c8':meetp,'rules_c8':cap(meeting,meetp),'train_lr':meetq,'guarded_blend':cap(meeting,.48*meetp+.52*meetq)}[k]
  vout={'short_pass':int((~valpred&ss).sum()),'short_n':int(ss.sum()),'all_pass':int((~valpred).sum()),'n':len(valpred),'neutral_pass':int((~valpred&(sy==0)).sum()),'neutral_n':int((sy==0).sum()),'class_rej':{str(c):int((valpred&(sy==c)).sum()) for c in (0,1,2)}}
- print('METRIC',k,json.dumps({'t':t,'tune':stat(dy[tune],z[tune],z[tune]>t),'heldout_matched_dev':stat(dy[test],z[test],z[test]>t),'v2_val':vout,'scope_blind_fixture':stat(ch_y[bm],ct[k][bm],ccp[bm]),'scope_groups':cd,'scope_slices':cs,'meeting_regression_ood':bool(meet>t)},ensure_ascii=False),flush=True)
-print('CPU_RESOURCE',json.dumps({'fit_seconds':fit_s,'predict_33599_seconds':score_sec,'maxrss_mib':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,'elapsed_s':time.monotonic()-started}),flush=True)
+ print('METRIC',k,json.dumps({'t':t,'tune':stat(dy[tune],z[tune],z[tune]>t),'heldout_matched_dev':stat(dy[test],z[test],z[test]>t),'v2_val':vout,'scope_blind_fixture':stat(ch_y[bm],ct[k][bm],ccp[bm]),'scope_groups':cd,'scope_slices':cs,'meeting_regression_ood':bool(meet>t)},ensure_ascii=False,default=lambda a:a.item()),flush=True)
+print('CPU_RESOURCE',json.dumps({'fit_seconds':fit_s,'predict_252_seconds':score_sec,'maxrss_mib':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,'elapsed_s':time.monotonic()-started}),flush=True)
+
+st=st_all; svp=base_all; sy=sy_all; ss=ss_all
+st0=time.monotonic();sv_new=ml(st);score_sec=time.monotonic()-st0
+sm={'c8':svp,'rules_c8':byrules(st,svp),'train_lr':sv_new,'guarded_blend':byrules(st,.48*svp+.52*sv_new)}
+for k,(t,z) in opt.items():
+ if t is None:continue
+ valpred=sm[k]>t
+ vout={'short_pass':int((~valpred&ss).sum()),'short_n':int(ss.sum()),'all_pass':int((~valpred).sum()),'n':len(valpred),'neutral_pass':int((~valpred&(sy==0)).sum()),'neutral_n':int((sy==0).sum()),'class_rej':{str(c):int((valpred&(sy==c)).sum()) for c in (0,1,2)}}
+ print('FULL_V2_VAL',k,json.dumps(vout),flush=True)
+print('FULL_CPU_RESOURCE',json.dumps({'fit_seconds':fit_s,'predict_33599_seconds':score_sec,'maxrss_mib':resource.getrusage(resource.RUSAGE_SELF).ru_maxrss/1024,'elapsed_s':time.monotonic()-started}),flush=True)
