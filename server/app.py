@@ -53,12 +53,22 @@ class Result(BaseModel):
     confidence: float | None = None
     probabilities: dict[str, float] | None = None
     model_version: str | None = None
+    input_truncated: bool | None = None
+    input_token_count: int | None = None
+    analyzed_token_count: int | None = None
     request_id: str
+
+
+@dataclass(frozen=True)
+class SentimentPrediction:
+    probabilities: Sequence[float]
+    input_token_count: int
+    analyzed_token_count: int
 
 
 @dataclass
 class Runtime:
-    sentiment: Callable[[str], Sequence[float]]
+    sentiment: Callable[[str], Sequence[float] | SentimentPrediction]
     ood: Callable[[str], bool]
     model_version: str
     asr: Callable[[str], str] | None = None
@@ -113,11 +123,24 @@ def classify(runtime, text, rid, stages=None, ood_reasons=None):
             return response('ood',rid,text=text,model_version=runtime.model_version)
         started = time.perf_counter()
         try:
-            idx,p=policy(runtime.sentiment(cleaned),runtime.thresholds)
+            prediction = runtime.sentiment(cleaned)
+            analysis = {}
+            if isinstance(prediction, SentimentPrediction):
+                if not 0 < prediction.analyzed_token_count <= prediction.input_token_count:
+                    raise ValueError('Invalid sentiment token counts')
+                analysis = dict(
+                    input_truncated=prediction.analyzed_token_count < prediction.input_token_count,
+                    input_token_count=prediction.input_token_count,
+                    analyzed_token_count=prediction.analyzed_token_count,
+                )
+                probabilities = prediction.probabilities
+            else:
+                probabilities = prediction
+            idx,p=policy(probabilities,runtime.thresholds)
         finally:
             if stages is not None:
                 stages.labels("sentiment").observe(time.perf_counter()-started)
-        return response('ok',rid,text=text,sentiment_id=idx,sentiment=LABELS[idx],confidence=p[idx],probabilities=dict(zip(LABELS,p)),model_version=runtime.model_version)
+        return response('ok',rid,text=text,sentiment_id=idx,sentiment=LABELS[idx],confidence=p[idx],probabilities=dict(zip(LABELS,p)),model_version=runtime.model_version,**analysis)
     except Exception:
         logger.warning('Inference failed; request_id=%s',rid)
         return response('model_error',rid,500)
@@ -264,6 +287,16 @@ def load_ood_component(path, digest, artifact_format='legacy-pickle'):
         return 'model' if p>threshold else None
     return reason
 
+def tokenize_sentiment_input(tokenizer, text, max_length):
+    # Count the actual cleaned/tokenized input, including model-specific specials.
+    # This is not a character/word estimate and does not change model encoding.
+    original = tokenizer(text, truncation=False, add_special_tokens=True, verbose=False,
+                         return_attention_mask=False, return_token_type_ids=False)['input_ids']
+    inputs = tokenizer(text, return_tensors='pt', truncation=True, max_length=max_length,
+                       add_special_tokens=True)
+    return inputs, len(original), int(inputs['input_ids'].shape[-1])
+
+
 def load_runtime(ood_loader=None):
     model_dir=os.environ.get('SPEECHSENSE_MODEL_DIR')
     ood_path=os.environ.get('SPEECHSENSE_OOD_PATH')
@@ -291,12 +324,13 @@ def load_runtime(ood_loader=None):
     device=torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     model.to(device).eval()
     max_length=int(os.environ.get('SPEECHSENSE_MAX_LENGTH','128'))
-    if not 1<=max_length<=int(getattr(cfg,'max_position_embeddings',512)):
+    if not max(1, tokenizer.num_special_tokens_to_add(pair=False))<=max_length<=int(getattr(cfg,'max_position_embeddings',512)):
         raise ValueError('Invalid token limit')
     def sentiment(text):
-        inputs=tokenizer(text,return_tensors='pt',truncation=True,max_length=max_length)
+        inputs, input_tokens, analyzed_tokens = tokenize_sentiment_input(tokenizer, text, max_length)
         with torch.inference_mode():
-            return model(**{k:v.to(device) for k,v in inputs.items()}).logits.float().softmax(-1)[0].cpu().tolist()
+            probabilities = model(**{k:v.to(device) for k,v in inputs.items()}).logits.float().softmax(-1)[0].cpu().tolist()
+        return SentimentPrediction(probabilities, input_tokens, analyzed_tokens)
     def ood(text):
         return reason(text) is not None
     return Runtime(sentiment,ood,version,None,thresholds,reason,ood_sha)
