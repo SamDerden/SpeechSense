@@ -1,0 +1,61 @@
+"""Isolated rehearsal API. Never use as the production server entry point."""
+from hmac import compare_digest
+import os
+import re
+
+from fastapi.responses import JSONResponse
+
+from server.app import create_app, load_runtime
+
+C8_SHA256 = "cba4fdb07f7402fcc2d57c1b1bf9e8d82b7dc110ea192a914d451888cc4dd3cf"
+DEMO_KEY_HEADER = "X-SpeechSense-Demo-Key"
+DEMO_MODE_HEADER = "X-SpeechSense-Mode"
+DEMO_MODE_VALUE = "private-demo"
+
+
+def demo_config(env):
+    if env.get("SPEECHSENSE_BACKEND_DEMO_MODE") != "1":
+        raise ValueError("Private demo requires explicit backend opt-in")
+    if env.get("RAILWAY_ENVIRONMENT_NAME") not in {"staging", "speechsense-demo"}:
+        raise ValueError("Private demo requires an isolated Railway environment")
+    domain = env.get("RAILWAY_PRIVATE_DOMAIN", "")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]*\.railway\.internal", domain):
+        raise ValueError("Private Railway network required")
+    if env.get("RAILWAY_PUBLIC_DOMAIN") or env.get("RAILWAY_STATIC_URL"):
+        raise ValueError("Public domain is forbidden for the private demo")
+    if env.get("SPEECHSENSE_ASR_ONLY_ENABLED", "0") != "0":
+        raise ValueError("Private demo requires full analysis; ASR-only is forbidden")
+    key = env.get("SPEECHSENSE_DEMO_API_KEY", "")
+    if not re.fullmatch(r"[a-f0-9]{64}", key):
+        raise ValueError("A private demo API key of 32 random bytes in hex is required")
+    return key
+
+
+def load_demo_ood(path, digest, artifact_format):
+    if artifact_format != "portable-v1" or digest != C8_SHA256:
+        raise ValueError("Private demo allows only the pinned portable Char C8 artifact")
+    from src.ood_portable import PortableOOD
+
+    artifact = PortableOOD.load(path, C8_SHA256)
+    if artifact.production_eligible or artifact.policy != "model_only" or artifact.threshold != .275:
+        raise ValueError("Char C8 does not match the reviewed research policy")
+    return artifact.reason
+
+
+def create_demo_app():
+    key = demo_config(os.environ)
+    app = create_app(runtime_loader=lambda: load_runtime(ood_loader=load_demo_ood))
+
+    @app.middleware("http")
+    async def require_private_demo_key(request, call_next):
+        # Container liveness is intentionally generic and never runs inference.
+        if request.method == "GET" and request.url.path == "/health":
+            return await call_next(request)
+        supplied = request.headers.get(DEMO_KEY_HEADER, "")
+        if not re.fullmatch(r"[a-f0-9]{64}", supplied) or not compare_digest(supplied, key):
+            return JSONResponse(status_code=404, content={"detail": "Not found"})
+        response = await call_next(request)
+        response.headers[DEMO_MODE_HEADER] = DEMO_MODE_VALUE
+        return response
+
+    return app
