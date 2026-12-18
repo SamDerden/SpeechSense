@@ -264,7 +264,7 @@ def load_ood_component(path, digest, artifact_format='legacy-pickle'):
         return 'model' if p>threshold else None
     return reason
 
-def load_runtime():
+def load_runtime(ood_loader=None):
     model_dir=os.environ.get('SPEECHSENSE_MODEL_DIR')
     ood_path=os.environ.get('SPEECHSENSE_OOD_PATH')
     ood_sha=os.environ.get('SPEECHSENSE_OOD_SHA256')
@@ -275,7 +275,8 @@ def load_runtime():
     if not Path(model_dir).is_dir() or not Path(ood_path).is_file():
         return None
     thresholds=verify_model_manifest(model_dir,model_sha,version)
-    reason=load_ood_component(ood_path,ood_sha,os.environ.get('SPEECHSENSE_OOD_FORMAT','legacy-pickle'))
+    loader = load_ood_component if ood_loader is None else ood_loader
+    reason=loader(ood_path,ood_sha,os.environ.get('SPEECHSENSE_OOD_FORMAT','legacy-pickle'))
     import torch
     from transformers import AutoConfig, AutoTokenizer, AutoModelForSequenceClassification
     cfg=AutoConfig.from_pretrained(model_dir,local_files_only=True)
@@ -345,7 +346,7 @@ def audio_signature(header):
         return False
 
 
-def create_app(runtime=None):
+def create_app(runtime=None, *, runtime_loader=None):
     registry = CollectorRegistry()
     ProcessCollector(registry=registry)
     requests = Counter("speechsense_requests", "HTTP requests", ["route", "code"], registry=registry)
@@ -373,7 +374,8 @@ def create_app(runtime=None):
     async def lifespan(app):
         app.state.lock=asyncio.Lock()
         try:
-            app.state.runtime=runtime if runtime is not None else await run_in_threadpool(load_runtime)
+            loader = load_runtime if runtime_loader is None else runtime_loader
+            app.state.runtime=runtime if runtime is not None else await run_in_threadpool(loader)
         except Exception:
             logger.warning('Model initialization failed; service not ready')
             app.state.runtime=None
