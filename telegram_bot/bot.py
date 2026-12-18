@@ -129,7 +129,15 @@ def render_result(result):
     except (ValueError,TypeError,KeyError):
         return ERRORS['model_error']
     text=display_text(result.get('text'))
-    return 'Результат анализа\n\nТекст: '+text+'\nТональность: '+LABELS[sentiment]+'\nУверенность: '+f'{p[sentiment]:.1%}'+'\n\n'+'\n'.join(f'{LABELS[k]}: {p[k]:.1%}' for k in LABELS)
+    warning=''
+    if result.get('input_truncated') is True:
+        total=result.get('input_token_count')
+        analyzed=result.get('analyzed_token_count')
+        if type(total) is int and type(analyzed) is int and 0<analyzed<total:
+            warning=f'⚠️ Для тональности учтено {analyzed} из {total} токенов. Остальной текст модель не анализировала.\n\n'
+        else:
+            warning='⚠️ Модель оценила только часть сообщения из-за ограничения длины.\n\n'
+    return 'Результат анализа\n\n'+warning+'Текст: '+text+'\nТональность: '+LABELS[sentiment]+'\nУверенность: '+f'{p[sentiment]:.1%}'+'\n\n'+'\n'.join(f'{LABELS[k]}: {p[k]:.1%}' for k in LABELS)
 
 
 def demo_allowlist(mode, raw_ids):
