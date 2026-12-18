@@ -350,3 +350,36 @@ def test_progress_is_replaced_and_fallback_cleans_up():
     assert audio_request_timeout(3)==60
     assert 129 < audio_request_timeout(107) < 200
     assert audio_request_timeout(600)==300
+
+
+def test_private_telegram_demo_allowlist():
+    from types import SimpleNamespace
+    from telegram_bot.bot import demo_allows_message, demo_allowlist
+
+    def msg(sender=123, chat_id=123, chat_type="private", is_bot=False):
+        user = SimpleNamespace(id=sender, is_bot=is_bot) if sender is not None else None
+        return SimpleNamespace(from_user=user, chat=SimpleNamespace(id=chat_id, type=chat_type))
+
+    assert demo_allowlist("0", "") is None
+    assert demo_allows_message(msg(456, 456), None)
+    demo = demo_allowlist("1", "123, 456, 123")
+    assert demo == frozenset({123, 456})
+    assert demo_allows_message(msg(), demo)
+    assert demo_allows_message(msg(456, 456), demo)
+    assert not demo_allows_message(msg(789, 789), demo)
+    assert not demo_allows_message(msg(123, 456), demo)
+    assert not demo_allows_message(msg(chat_type="group"), demo)
+    assert not demo_allows_message(msg(chat_type="channel"), demo)
+    assert not demo_allows_message(msg(is_bot=True), demo)
+    assert not demo_allows_message(msg(sender=None), demo)
+    assert not demo_allows_message(msg(sender="123"), demo)
+
+
+@pytest.mark.parametrize("mode,ids", [
+    ("yes", "123"), ("1", ""), ("1", "123,"), ("1", "@test"), ("1", "+123"),
+    ("1", "-123"), ("1", "0"), ("1", "１２３"), ("1", str(2**52)),
+])
+def test_private_telegram_demo_malformed_configuration_fails_closed(mode, ids):
+    from telegram_bot.bot import demo_allowlist
+    with pytest.raises(ValueError):
+        demo_allowlist(mode, ids)
