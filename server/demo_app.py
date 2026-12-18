@@ -8,6 +8,7 @@ from fastapi.responses import JSONResponse
 from server.app import create_app, load_runtime
 
 C8_SHA256 = "cba4fdb07f7402fcc2d57c1b1bf9e8d82b7dc110ea192a914d451888cc4dd3cf"
+C8_THRESHOLD = 0.2750000000000001  # Exact serialized threshold; displayed as 0.275.
 DEMO_KEY_HEADER = "X-SpeechSense-Demo-Key"
 DEMO_MODE_HEADER = "X-SpeechSense-Mode"
 DEMO_MODE_VALUE = "private-demo"
@@ -36,7 +37,7 @@ def load_demo_ood(path, digest, artifact_format):
     from src.ood_portable import PortableOOD
 
     artifact = PortableOOD.load(path, C8_SHA256)
-    if artifact.production_eligible or artifact.policy != "model_only" or artifact.threshold != .275:
+    if artifact.production_eligible or artifact.policy != "model_only" or artifact.threshold != C8_THRESHOLD:
         raise ValueError("Char C8 does not match the reviewed research policy")
     return artifact.reason
 
