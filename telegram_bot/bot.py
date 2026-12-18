@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 LABELS = {'neutral':'Нейтральная','positive':'Позитивная','negative':'Негативная'}
 MAX_AUDIO = 20 * 1024 * 1024
 MAX_AUDIO_SECONDS = 600
-ERRORS = {'ood':'Сообщение вне целевого домена: не могу достоверно определить тональность.','invalid_input':'Некорректный или слишком большой файл/текст.','asr_error':'Не удалось распознать речь.','model_error':'Ошибка модели. Попробуйте позже.','service_unavailable':'Сервис анализа пока недоступен.'}
+ERRORS = {'ood':'Сообщение не похоже на отзыв. Тональность не определена.','invalid_input':'Некорректный или слишком большой файл/текст.','asr_error':'Не удалось распознать речь.','model_error':'Ошибка модели. Попробуйте позже.','service_unavailable':'Сервис анализа пока недоступен.'}
 
 
 MAX_PENDING = 4
@@ -114,7 +114,7 @@ def render_result(result):
     if not isinstance(status,str):
         return ERRORS['model_error']
     if status=='ood' and result.get('text'):
-        return 'Текст: '+display_text(result['text'])+'\n\n'+ERRORS['ood']
+        return '📝 Текст: '+display_text(result['text'])+'\n\n'+ERRORS['ood']
     if status=='service_unavailable' and isinstance(result.get('text'),str) and result['text'].strip():
         return 'Распознанный текст: '+display_text(result['text'])+'\n\nТональность временно недоступна. Режим только расшифровки (предварительная модель ASR).'
     if status!='ok':
@@ -140,7 +140,10 @@ def render_result(result):
             warning=f'⚠️ Для тональности учтено {analyzed} из {total} токенов. Остальной текст модель не анализировала.\n\n'
         else:
             warning='⚠️ Модель оценила только часть сообщения из-за ограничения длины.\n\n'
-    return 'Результат анализа\n\n'+warning+'Текст: '+text+'\nТональность: '+LABELS[sentiment]+'\nУверенность: '+f'{p[sentiment]:.1%}'+'\n\n'+'\n'.join(f'{LABELS[k]}: {p[k]:.1%}' for k in LABELS)
+    distribution = '\n'.join(f'{face} {LABELS[key]}: {p[key]:.1%}' for key, face in (
+        ('negative', '😤'), ('neutral', '😶'), ('positive', '🤩'),
+    ))
+    return '✅ Результат анализа\n\n'+warning+'📝 Текст: '+text+'\n🎭 Тональность: '+LABELS[sentiment]+'\n\n'+distribution
 
 
 def demo_allowlist(mode, raw_ids):
@@ -172,6 +175,14 @@ def demo_allows_message(message, allowlist):
         and getattr(chat, 'type', None) == 'private'
         and getattr(chat, 'id', None) == sender.id
     )
+
+
+PROVISIONAL_PROFILE = 'public-provisional-char-c8-tiny2-v1'
+
+
+def result_for_route(result, *, demo, profile):
+    # The backend still identifies its provisional release; don't repeat that in each result.
+    return render_result(result)
 
 
 DEMO_BANNER = 'Демо-режим · не production\n\n'
@@ -239,13 +250,14 @@ async def main():
                 async with session.post(target+endpoint,timeout=aiohttp.ClientTimeout(total=timeout,connect=15),**options,**kwargs) as response:
                     if demo and response.headers.get('X-SpeechSense-Mode')!='private-demo':
                         raise ValueError('Private demo backend marker missing')
+                    profile=response.headers.get('X-SpeechSense-Mode')
                     result=await response.json()
                     if not isinstance(result,dict):
                         raise ValueError('Invalid server response')
                 data_status=result.get('status')
                 status=data_status if isinstance(data_status,str) and (data_status in ERRORS or data_status=='ok') else 'model_error'
                 logger.info('BOT_API_RESULT route=%s status=%s seconds=%.3f',endpoint,status,time.monotonic()-started)
-                return render_result(result),status
+                return result_for_route(result,demo=demo,profile=profile),status
             except asyncio.TimeoutError:
                 logger.warning("BOT_API_TIMEOUT route=%s",endpoint)
                 return 'Время обработки истекло. Попробуйте отправить более короткую запись.','timeout'
