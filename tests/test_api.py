@@ -350,3 +350,183 @@ def test_progress_is_replaced_and_fallback_cleans_up():
     assert audio_request_timeout(3)==60
     assert 129 < audio_request_timeout(107) < 200
     assert audio_request_timeout(600)==300
+
+
+def test_private_telegram_demo_allowlist():
+    from types import SimpleNamespace
+    from telegram_bot.bot import demo_allows_message, demo_allowlist
+
+    def msg(sender=123, chat_id=123, chat_type="private", is_bot=False):
+        user = SimpleNamespace(id=sender, is_bot=is_bot) if sender is not None else None
+        return SimpleNamespace(from_user=user, chat=SimpleNamespace(id=chat_id, type=chat_type))
+
+    assert demo_allowlist("0", "") is None
+    assert demo_allows_message(msg(456, 456), None)
+    demo = demo_allowlist("1", "123, 456, 123")
+    assert demo == frozenset({123, 456})
+    assert demo_allows_message(msg(), demo)
+    assert demo_allows_message(msg(456, 456), demo)
+    assert not demo_allows_message(msg(789, 789), demo)
+    assert not demo_allows_message(msg(123, 456), demo)
+    assert not demo_allows_message(msg(chat_type="group"), demo)
+    assert not demo_allows_message(msg(chat_type="channel"), demo)
+    assert not demo_allows_message(msg(is_bot=True), demo)
+    assert not demo_allows_message(msg(sender=None), demo)
+    assert not demo_allows_message(msg(sender="123"), demo)
+
+
+@pytest.mark.parametrize("mode,ids", [
+    ("yes", "123"), ("1", ""), ("1", "123,"), ("1", "@test"), ("1", "+123"),
+    ("1", "-123"), ("1", "0"), ("1", "１２３"), ("1", str(2**52)),
+])
+def test_private_telegram_demo_malformed_configuration_fails_closed(mode, ids):
+    from telegram_bot.bot import demo_allowlist
+    with pytest.raises(ValueError):
+        demo_allowlist(mode, ids)
+
+
+@pytest.mark.parametrize("transcript,disposition", [
+    ("Один, два, три, четыре!", "ood"),
+    ("1 2 3 4", "ood"),
+    ("два три четыре " + "четыре " * 24 + "четы", "asr_error"),
+    ("добрый день " + "два три четыре " * 4, "asr_error"),
+    ("Да, да, я получила четыре письма.", None),
+    ("У встречи четыре пункта повестки.", None),
+    ("Спасибо, все четыре заказа пришли вовремя.", None),
+    ("Четыре дня задержки, это ужасно.", None),
+])
+def test_demo_voice_guard(transcript, disposition):
+    from server.demo_app import demo_voice_guard
+    assert demo_voice_guard(transcript) == disposition
+
+
+def test_demo_voice_guard_http_and_production_isolation():
+    from server.demo_app import demo_voice_guard
+    transcript = ['один два три четыре']
+    inference = []
+    def classify_fixture(text):
+        inference.append(text)
+        if 'спасибо' in text.lower():
+            return (.1,.8,.1)
+        if 'ужасно' in text.lower():
+            return (.1,.1,.8)
+        return (.8,.1,.1)
+    r = Runtime(classify_fixture, lambda _: False, 'voice-fixture', lambda _: transcript[0])
+    audio = {'file': ('fixture.ogg', b'OggSsample', 'audio/ogg')}
+    with TestClient(create_app(r, voice_guard=demo_voice_guard)) as c:
+        counting = c.post('/v1/predict/audio', files=audio)
+        assert counting.status_code==200 and counting.json()['status']=='ood'
+        assert counting.json()['text']=='один два три четыре'
+        assert counting.json()['probabilities'] is None
+        transcript[0] = 'два три четыре ' + 'четыре '*24 + 'четы'
+        loop = c.post('/v1/predict/audio', files=audio)
+        assert loop.status_code==422 and loop.json()['status']=='asr_error'
+        assert loop.json()['text'] is None and loop.json()['probabilities'] is None
+        assert not inference
+        for index, phrase in enumerate(('У встречи четыре пункта повестки.',
+                                        'Спасибо, все четыре заказа пришли вовремя.',
+                                        'Четыре дня задержки, это ужасно.')):
+            transcript[0] = phrase
+            voice = c.post('/v1/predict/audio', files=audio).json()
+            text = c.post('/v1/predict/text', json={'text':phrase}).json()
+            assert voice.pop('request_id') != text.pop('request_id')
+            assert voice == text and voice['sentiment_id'] == index
+    transcript[0] = 'один два три четыре'
+    with TestClient(create_app(r)) as c:
+        assert c.post('/v1/predict/audio', files=audio).json()['status']=='ok'
+
+
+def test_whisper_repeat_options_are_demo_only(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from server import asr_cpu
+    calls=[]
+    class Model:
+        def __init__(self,*args,**kwargs): pass
+        def transcribe(self,samples,**kwargs):
+            calls.append(kwargs)
+            return iter([SimpleNamespace(text='нормальная фраза')]), None
+    monkeypatch.setitem(sys.modules, 'faster_whisper', SimpleNamespace(WhisperModel=Model))
+    monkeypatch.setattr(asr_cpu,'verify_ct2',lambda *args:None)
+    for demo in (False, True):
+        recognize = asr_cpu.load_cpu_asr('/fixture','sha','source',demo_repeat_guard=demo)
+        assert recognize(None)=='нормальная фраза'
+    assert calls[0]['condition_on_previous_text'] is True and 'no_repeat_ngram_size' not in calls[0]
+    assert calls[1]['condition_on_previous_text'] is False and calls[1]['no_repeat_ngram_size']==4
+    assert 'max_new_tokens' not in calls[1]
+
+
+def test_truncation_metadata_and_warning_across_routes():
+    from server.app import SentimentPrediction
+    from telegram_bot.bot import render_result
+    transcript = ['Короткий текст']
+    def predict(text):
+        count=134 if text.startswith('Длинный') else 5
+        return SentimentPrediction((.8,.1,.1),count,min(count,128))
+    r=Runtime(predict,lambda text:text=='Не по теме','sentiment-fixture',lambda _:transcript[0])
+    audio={'file':('fixture.ogg',b'OggSsample','audio/ogg')}
+    with TestClient(create_app(r,voice_guard=lambda t:None)) as c:
+        for text, expected in (('Короткий текст',False),
+                               ('Длинный текст https://example.com/',True),
+                               ('Не по теме',None)):
+            transcript[0]=text
+            t=c.post('/v1/predict/text',json={'text':text}).json()
+            a=c.post('/v1/predict/audio',files=audio).json()
+            for item in (t,a):
+                assert item['input_truncated'] is expected
+                assert ('⚠️' in render_result(item)) is bool(expected)
+                if expected:
+                    assert (item['input_token_count'],item['analyzed_token_count'])==(134,128)
+                    assert '128 из 134 токенов' in render_result(item)
+                    assert text in render_result(item)
+            assert t.pop('request_id') != a.pop('request_id') and t==a
+
+
+def test_sentiment_count_uses_real_wordpiece_and_special_tokens():
+    tokenizers=pytest.importorskip('tokenizers')
+    transformers=pytest.importorskip('transformers')
+    pytest.importorskip('torch')
+    from server.app import tokenize_sentiment_input
+    vocab={'[PAD]':0,'[UNK]':1,'[CLS]':2,'[SEP]':3,'четыре':4,'за':5,'##каза':6,'пришли':7}
+    backend=tokenizers.Tokenizer(tokenizers.models.WordPiece(vocab,unk_token='[UNK]'))
+    backend.pre_tokenizer=tokenizers.pre_tokenizers.Whitespace()
+    backend.post_processor=tokenizers.processors.TemplateProcessing(
+        single='[CLS] $A [SEP]',special_tokens=[('[CLS]',2),('[SEP]',3)])
+    tokenizer=transformers.PreTrainedTokenizerFast(
+        tokenizer_object=backend,unk_token='[UNK]',pad_token='[PAD]',cls_token='[CLS]',sep_token='[SEP]')
+    x,total,used=tokenize_sentiment_input(tokenizer,'четыре заказа пришли',5)
+    assert (total,used)==(6,5)
+    assert x['input_ids'][0].tolist()==[2,4,5,6,3]
+    _,total,used=tokenize_sentiment_input(tokenizer,'четыре заказа',5)
+    assert (total,used)==(5,5)
+
+
+def test_loaded_artifact_diagnostics_and_startup_are_safe():
+    def asr(_): return 'secret fixture'
+    asr.loaded_identity=('whisper-small-973afd2-ct2-int8','a'*64)
+    r=Runtime(lambda _:(.8,.1,.1),lambda _:False,'ready-v2',asr,
+              ood_artifact_sha='b'*64,sentiment_artifact_sha='c'*64,
+              ood_artifact_version='portable-v1-candidate')
+    with TestClient(create_app(r)) as c:
+        assert c.get('/ready').status_code==200
+        metrics=c.get('/metrics').text
+    for kind, h in (('asr','a'),('ood','b'),('sentiment','c')):
+        assert f'kind="{kind}",sha256="{h*64}"' in metrics
+    assert 'speechsense_startup_seconds_count 1.0' in metrics
+    assert 'secret fixture' not in metrics
+
+
+def test_release_packet_blocks_demo_or_mismatched_hash():
+    from scripts.check_bot_release import verify, latency_summary
+    assert latency_summary([.3,.1,.2,1.0])==dict(n=4,p50_seconds=.2,p95_seconds=1.0)
+    packet={'revision':'a'*40, 'artifacts':{k:dict(version=k,sha256='a'*64,verify='PASS',verification_ref='fixture') for k in ('asr','ood','sentiment')},
+            'rollback':dict(prior_revision='b'*40,tested=True,evidence_ref='fixture')}
+    packet['artifacts']['asr']['backend']='whisper-small-ct2-int8'
+    packet['gates']={k:dict(decision='PASS',scope='production',artifact_sha256='a'*64,reviewer='fixture',evidence_ref='fixture') for k in ('ood','sentiment')}
+    assert not verify(packet,'prepare')[0]
+    assert verify(packet,'public')[0]
+    packet['gates']['ood']['scope']='demo'
+    assert any('ood: independent production PASS' in e for e in verify(packet,'prepare')[0])
+    packet['gates']['ood']['scope']='production'
+    packet['gates']['sentiment']['artifact_sha256']='b'*64
+    assert any('sentiment: independent production PASS' in e for e in verify(packet,'prepare')[0])

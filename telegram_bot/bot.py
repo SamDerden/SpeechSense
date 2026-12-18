@@ -4,6 +4,8 @@ from collections import deque
 from io import BytesIO
 import os
 import math
+import re
+from urllib.parse import urlsplit
 import logging
 import time
 from contextlib import asynccontextmanager
@@ -18,6 +20,9 @@ MAX_PENDING = 4
 AUDIO_REQUEST_TIMEOUT = 300
 QUEUE_WAIT_TIMEOUT = 180
 logger = logging.getLogger(__name__)
+logger.setLevel(logging.INFO)
+if not logger.hasHandlers():
+    logger.addHandler(logging.StreamHandler())
 
 
 class QueueFull(RuntimeError):
@@ -127,22 +132,84 @@ def render_result(result):
     except (ValueError,TypeError,KeyError):
         return ERRORS['model_error']
     text=display_text(result.get('text'))
-    return 'Результат анализа\n\nТекст: '+text+'\nТональность: '+LABELS[sentiment]+'\nУверенность: '+f'{p[sentiment]:.1%}'+'\n\n'+'\n'.join(f'{LABELS[k]}: {p[k]:.1%}' for k in LABELS)
+    warning=''
+    if result.get('input_truncated') is True:
+        total=result.get('input_token_count')
+        analyzed=result.get('analyzed_token_count')
+        if type(total) is int and type(analyzed) is int and 0<analyzed<total:
+            warning=f'⚠️ Для тональности учтено {analyzed} из {total} токенов. Остальной текст модель не анализировала.\n\n'
+        else:
+            warning='⚠️ Модель оценила только часть сообщения из-за ограничения длины.\n\n'
+    return 'Результат анализа\n\n'+warning+'Текст: '+text+'\nТональность: '+LABELS[sentiment]+'\nУверенность: '+f'{p[sentiment]:.1%}'+'\n\n'+'\n'.join(f'{LABELS[k]}: {p[k]:.1%}' for k in LABELS)
+
+
+def demo_allowlist(mode, raw_ids):
+    """Enable a private demo only via explicit, valid deployment config."""
+    if mode == '0':
+        return None
+    if mode != '1':
+        raise ValueError('SPEECHSENSE_TELEGRAM_DEMO_MODE must be 0 or 1')
+    values = [value.strip() for value in raw_ids.split(',')]
+    if len(values) > 100 or any(
+        not value.isascii() or not value.isdecimal() or not 1 <= len(value) <= 16
+        or not 0 < int(value) < 2**52
+        for value in values
+    ):
+        raise ValueError('Private demo requires 1–100 valid Telegram user IDs')
+    return frozenset(map(int, values))
+
+
+def demo_allows_message(message, allowlist):
+    if allowlist is None:
+        return True
+    sender = getattr(message, 'from_user', None)
+    chat = getattr(message, 'chat', None)
+    return (
+        sender is not None
+        and not getattr(sender, 'is_bot', True)
+        and type(sender.id) is int
+        and sender.id in allowlist
+        and getattr(chat, 'type', None) == 'private'
+        and getattr(chat, 'id', None) == sender.id
+    )
+
+
+DEMO_BANNER = 'Демо-режим · не production\n\n'
+
+
+def private_demo_backend_options(base, key):
+    url = urlsplit(base)
+    if (url.scheme not in ('http','https') or url.hostname != 'speechsense-demo.railway.internal'
+            or url.username is not None or url.password is not None
+            or url.path or url.query or url.fragment):
+        raise ValueError('Private demo requires the dedicated Railway backend URL')
+    if not re.fullmatch(r'[a-f0-9]{64}', key):
+        raise ValueError('Private demo backend key is required')
+    return {'headers':{'X-SpeechSense-Demo-Key':key}, 'allow_redirects':False}
 
 
 async def main():
     from aiogram import Bot, Dispatcher, F
     from aiogram.filters import CommandStart
     import aiohttp
+    allowlist=demo_allowlist(os.environ.get('SPEECHSENSE_TELEGRAM_DEMO_MODE', '0'),
+                             os.environ.get('SPEECHSENSE_TELEGRAM_DEMO_USER_IDS', ''))
     token=os.environ['BOT_TOKEN']
     base=os.environ['SPEECHSENSE_SERVER_URL'].rstrip('/')
     if not base.startswith(('http://','https://')):
         raise ValueError('Invalid server URL')
+    demo_base=os.environ.get('SPEECHSENSE_DEMO_SERVER_URL','').rstrip('/') if allowlist is not None else ''
+    demo_options=private_demo_backend_options(demo_base,os.environ.get('SPEECHSENSE_DEMO_API_KEY','')) if allowlist is not None else {}
+    if urlsplit(base).hostname == 'speechsense-demo.railway.internal':
+        raise ValueError('Production backend must not be the private demo')
     bot=Bot(token=token)
     dp=Dispatcher()
     seen=set()
     order=deque()
     queue=RequestQueue()
+    demo_queue=RequestQueue()
+    def is_demo(message):
+        return allowlist is not None and demo_allows_message(message, allowlist)
     def remember(message):
         key=(message.chat.id,message.message_id)
         if key in seen:
@@ -155,32 +222,48 @@ async def main():
     async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=120)) as session:
         @dp.message(CommandStart())
         async def start(message):
-            await message.answer('Пришлите голосовое сообщение для расшифровки или текст для анализа тональности. Длинные записи могут обрабатываться несколько минут.')
-        async def request_result(endpoint, timeout=120, **kwargs):
+            await message.answer((DEMO_BANNER if is_demo(message) else '')+'Пришлите голосовое сообщение для расшифровки или текст для анализа тональности. Длинные записи могут обрабатываться несколько минут.')
+        async def request_result(endpoint, timeout=120, *, demo=False, **kwargs):
             started=time.monotonic()
             try:
-                async with session.post(base+endpoint,timeout=aiohttp.ClientTimeout(total=timeout,connect=15),**kwargs) as response:
+                # Check marker and readiness before sending any text or audio bytes.
+                target, options = (demo_base,demo_options) if demo else (base,{})
+                if demo:
+                    async with session.get(target+'/ready',timeout=aiohttp.ClientTimeout(total=10),
+                                           **options) as readiness:
+                        if readiness.status!=200 or readiness.headers.get('X-SpeechSense-Mode')!='private-demo':
+                            raise ValueError('Private demo backend unavailable')
+                        state=await readiness.json()
+                        if not isinstance(state,dict) or state.get('ready') is not True or state.get('asr_only_available') is not False:
+                            raise ValueError('Private demo full analysis is not ready')
+                async with session.post(target+endpoint,timeout=aiohttp.ClientTimeout(total=timeout,connect=15),**options,**kwargs) as response:
+                    if demo and response.headers.get('X-SpeechSense-Mode')!='private-demo':
+                        raise ValueError('Private demo backend marker missing')
                     result=await response.json()
                     if not isinstance(result,dict):
                         raise ValueError('Invalid server response')
-                logger.info('BOT_API_RESULT route=%s status=%s seconds=%.3f',endpoint,
-                    result.get('status') if result.get('status') in ERRORS or result.get('status')=='ok' else 'unknown',
-                    time.monotonic()-started)
-                return render_result(result)
+                data_status=result.get('status')
+                status=data_status if isinstance(data_status,str) and (data_status in ERRORS or data_status=='ok') else 'model_error'
+                logger.info('BOT_API_RESULT route=%s status=%s seconds=%.3f',endpoint,status,time.monotonic()-started)
+                return render_result(result),status
             except asyncio.TimeoutError:
                 logger.warning("BOT_API_TIMEOUT route=%s",endpoint)
-                return 'Время обработки истекло. Попробуйте отправить более короткую запись.'
+                return 'Время обработки истекло. Попробуйте отправить более короткую запись.','timeout'
             except (aiohttp.ClientError,ValueError) as exc:
                 logger.warning("BOT_API_FAILURE route=%s category=%s",endpoint,type(exc).__name__)
-                return ERRORS['service_unavailable']
+                return ERRORS['service_unavailable'],'service_unavailable'
         async def handle(message, item=None):
+            started=time.monotonic()
+            route='text' if item is None else 'audio'
             progress=None
+            demo=is_demo(message)
+            request_queue=demo_queue if demo else queue
             processing='⏳ Обрабатываю сообщение…'
             async def notify(waiting):
                 nonlocal progress
                 progress=await message.reply('⏳ Сообщение в очереди…' if waiting else processing)
             try:
-                async with queue.slot(notify):
+                async with request_queue.slot(notify):
                     if progress.text != processing:
                         await progress.edit_text(processing)
                     if item is not None:
@@ -188,26 +271,40 @@ async def main():
                             await bot.download(item,destination=data)
                             form=aiohttp.FormData()
                             form.add_field('file',data.getvalue(),filename='input.audio',content_type='application/octet-stream')
-                            reply=await request_result('/v1/predict/audio',timeout=audio_request_timeout(item.duration),data=form)
+                            reply,status=await request_result('/v1/predict/audio',timeout=audio_request_timeout(item.duration),demo=demo,data=form)
                     else:
-                        reply=await request_result('/v1/predict/text',json={'text':message.text})
+                        reply,status=await request_result('/v1/predict/text',demo=demo,json={'text':message.text})
             except QueueFull:
+                status='queue_full'
                 reply='Очередь заполнена. Повторите отправку после завершения предыдущих сообщений.'
             except QueueWaitTimeout:
+                status='queue_timeout'
                 reply='Очередь занята слишком долго. Попробуйте ещё раз позже.'
             except AudioTooLarge:
+                status='invalid_input'
                 reply=ERRORS['invalid_input']
             except Exception as exc:
                 logger.warning('BOT_PROCESSING_FAILURE category=%s',type(exc).__name__)
+                status='service_unavailable'
                 reply=ERRORS['service_unavailable']
-            await finish_progress(message,progress,reply)
+            try:
+                await finish_progress(message,progress,(DEMO_BANNER if demo else '')+reply)
+            except Exception:
+                status='delivery_error'
+                raise
+            finally:
+                logger.info('BOT_E2E_RESULT route=%s demo=%s status=%s seconds=%.3f',
+                            route,int(demo),status,time.monotonic()-started)
         @dp.message(F.voice | F.audio)
         async def audio(message):
             if not remember(message):
                 return
             item=message.voice or message.audio
             if (item.file_size is not None and item.file_size>MAX_AUDIO) or item.duration>MAX_AUDIO_SECONDS:
+                started=time.monotonic()
                 await message.reply(ERRORS['invalid_input'])
+                logger.info('BOT_E2E_RESULT route=audio demo=%s status=invalid_input seconds=%.3f',
+                            int(is_demo(message)),time.monotonic()-started)
                 return
             await handle(message,item)
         @dp.message(F.text)
