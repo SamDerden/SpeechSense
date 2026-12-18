@@ -78,7 +78,7 @@ class PublicProvisionalTests(unittest.TestCase):
         asr.loaded_identity = (p.ASR_VERSION, "a" * 64)
         with (patch.dict("os.environ", self.config(), clear=True),
               patch.object(p, "load_runtime", return_value=runtime),
-              patch("server.app.load_asr", return_value=asr)):
+              patch.object(p, "load_asr", return_value=asr)):
             with TestClient(p.create_provisional_app()) as client:
                 ready = client.get("/ready")
                 self.assertEqual(200, ready.status_code)
@@ -92,3 +92,16 @@ class PublicProvisionalTests(unittest.TestCase):
         self.assertFalse(result_for_route(result, demo=True, profile=p.PROFILE).startswith(PROVISIONAL_BANNER))
         self.assertFalse(result_for_route(result, demo=False, profile=None).startswith(PROVISIONAL_BANNER))
         self.assertFalse(result_for_route({"status": "timeout"}, demo=False, profile=p.PROFILE).startswith(PROVISIONAL_BANNER))
+
+    def test_existing_voice_loop_and_count_guards_are_preserved(self):
+        from server.demo_app import demo_voice_guard
+        from server.voice_guard import guarded_voice_transcript
+        self.assertIs(demo_voice_guard, guarded_voice_transcript)
+        for text, expected in {
+            "один два три четыре": "ood",
+            "два три четыре четыре четыре четыре четыре четыре": "asr_error",
+            "раз два раз два раз два раз два": "asr_error",
+            "три раза обращалась в поддержку и каждый раз отвечали быстро": None,
+        }.items():
+            with self.subTest(text=text):
+                self.assertEqual(expected, guarded_voice_transcript(text))

@@ -5,7 +5,8 @@ import re
 
 from fastapi.responses import JSONResponse
 
-from server.app import MAX_TEXT, create_app, load_asr, load_runtime
+from server.app import create_app, load_asr, load_runtime
+from server.voice_guard import guarded_voice_transcript as demo_voice_guard
 
 C8_SHA256 = "cba4fdb07f7402fcc2d57c1b1bf9e8d82b7dc110ea192a914d451888cc4dd3cf"
 C8_THRESHOLD = 0.2750000000000001  # Exact serialized threshold; displayed as 0.275.
@@ -42,32 +43,6 @@ def load_demo_ood(path, digest, artifact_format):
     return artifact.reason
 
 
-_COUNT_WORDS = frozenset("""
-    раз ноль нуль один одна одно два две три четыре пять шесть семь восемь девять
-    десять одиннадцать двенадцать тринадцать четырнадцать пятнадцать шестнадцать
-    семнадцать восемнадцать девятнадцать двадцать тридцать сорок пятьдесят
-    шестьдесят семьдесят восемьдесят девяносто сто двести триста четыреста
-    пятьсот шестьсот семьсот восемьсот девятьсот тысяча тысячи тысяч
-""".split())
-
-
-def demo_voice_guard(text):
-    """Only rehearsal audio: fail closed on decoder loops; counting alone is OOD."""
-    if len(text) > MAX_TEXT:
-        return None  # The shared API owns its input-size validation.
-    words = re.findall(r"[^\W_]+", text.casefold())
-    for i, word in enumerate(words):
-        if i >= 5 and words[i-5:i] == [word] * 5:
-            return "asr_error"
-        for n in range(2, 6):
-            if i + 4*n > len(words):
-                break
-            block = words[i:i+n]
-            if words[i:i+4*n] == block * 4:
-                return "asr_error"
-    if len(words) >= 3 and all(w.isdecimal() or w in _COUNT_WORDS for w in words):
-        return "ood"
-    return None
 
 
 def create_demo_app():

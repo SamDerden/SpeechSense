@@ -3,7 +3,8 @@ from contextlib import asynccontextmanager
 import os
 import re
 
-from server.app import create_app, load_runtime
+from server.app import create_app, load_asr, load_runtime
+from server.voice_guard import guarded_voice_transcript
 from src.ood_portable import PortableOOD
 
 PROFILE = "public-provisional-char-c8-tiny2-v1"
@@ -56,7 +57,11 @@ def load_provisional_ood(path, digest, artifact_format):
 def create_provisional_app():
     validate_profile(os.environ)
     expected_asr = (ASR_VERSION, os.environ["SPEECHSENSE_ASR_MANIFEST_SHA256"])
-    app = create_app(runtime_loader=lambda: load_runtime(ood_loader=load_provisional_ood))
+    app = create_app(
+        runtime_loader=lambda: load_runtime(ood_loader=load_provisional_ood),
+        asr_loader=lambda: load_asr(demo_repeat_guard=True),
+        voice_guard=guarded_voice_transcript,
+    )
     inner = app.router.lifespan_context
 
     @asynccontextmanager
