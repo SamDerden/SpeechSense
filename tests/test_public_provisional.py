@@ -154,3 +154,18 @@ class PublicProvisionalTests(unittest.TestCase):
                 self.assertEqual(stage.STAGE_MODE, reply.headers[p.HEADER])
                 self.assertNotEqual(p.PROFILE, reply.headers[p.HEADER])
             verified.assert_called_once()
+
+    def test_existing_demo_command_compatibility_is_stage_only(self):
+        from server import provisional_stage
+        from server.stage_provisional_build import stage_compat_source
+
+        self.assertIsNone(stage_compat_source("public"))
+        source = stage_compat_source("staging")
+        with self.assertRaises(ValueError):
+            stage_compat_source("production")
+        sentinel = object()
+        with (patch.object(provisional_stage, "create_staging_app", return_value=sentinel) as factory,
+              patch.object(p, "serve_app") as serve):
+            exec(compile(source, "server/demo_verified_launcher.py", "exec"), {"__name__": "__main__"})
+            factory.assert_called_once_with()
+            serve.assert_called_once_with(sentinel)

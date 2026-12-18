@@ -13,6 +13,24 @@ import tarfile
 from server.provisional_pins import OOD_SHA, PROFILE, SENTIMENT_MANIFEST, SENTIMENT_VERSION
 
 
+STAGE_COMPAT_RELATIVE_PATH = "server/demo_verified_launcher.py"
+STAGE_COMPAT_SOURCE = (
+    '"""Stage-context-only wrapper for the existing verified demo start command."""\n'
+    'from server.provisional_app import serve_app\n'
+    'from server.provisional_stage import create_staging_app\n\n'
+    'if __name__ == "__main__":\n'
+    '    serve_app(create_staging_app())\n'
+)
+
+
+def stage_compat_source(profile):
+    if profile == "public":
+        return None
+    if profile == "staging":
+        return STAGE_COMPAT_SOURCE
+    raise ValueError("Unknown upload context profile")
+
+
 def digest(path):
     if not stat.S_ISREG(path.lstat().st_mode):
         raise ValueError("Artifact must be a regular file")
@@ -59,8 +77,7 @@ def verify_commit(repo, revision):
 
 
 def stage(repo, revision, bundle, destination, profile="public"):
-    if profile not in ("public", "staging"):
-        raise ValueError("Unknown upload context profile")
+    launcher = stage_compat_source(profile)
     items = verify_bundle(bundle)
     code = verify_commit(repo, revision)
     destination = Path(destination)
@@ -72,6 +89,12 @@ def stage(repo, revision, bundle, destination, profile="public"):
             if any(not (m.isfile() or m.isdir()) for m in members):
                 raise ValueError("Unexpected non-file in Git source")
             archive.extractall(destination, members=members, filter="data")
+        compat_path = destination / STAGE_COMPAT_RELATIVE_PATH
+        if compat_path.exists() or compat_path.is_symlink():
+            raise ValueError("Archive contains stale demo launcher")
+        if launcher is not None:
+            with compat_path.open("x", encoding="utf-8") as handle:
+                handle.write(launcher)
         dockername = "Dockerfile.technical-stage" if profile == "staging" else "Dockerfile.provisional"
         dockerfile = destination / "server" / dockername
         shutil.copyfile(dockerfile, destination / "Dockerfile")
