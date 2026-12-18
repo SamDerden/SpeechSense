@@ -302,7 +302,7 @@ def load_runtime(ood_loader=None):
     return Runtime(sentiment,ood,version,None,thresholds,reason,ood_sha)
 
 
-def load_asr():
+def load_asr(*, demo_repeat_guard=False):
     """Load independently; an explicitly selected CPU backend is never silently replaced."""
     directory=os.environ.get('SPEECHSENSE_ASR_DIR')
     digest=os.environ.get('SPEECHSENSE_ASR_MANIFEST_SHA256')
@@ -312,7 +312,8 @@ def load_asr():
     backend=os.environ.get('SPEECHSENSE_ASR_BACKEND','hf')
     if backend=='ct2-int8':
         from server.asr_cpu import load_cpu_asr
-        recognize=load_cpu_asr(directory,digest,os.environ.get('SPEECHSENSE_ASR_SOURCE_MANIFEST_SHA256'),threads=1)
+        options = {'demo_repeat_guard': True} if demo_repeat_guard else {}
+        recognize=load_cpu_asr(directory,digest,os.environ.get('SPEECHSENSE_ASR_SOURCE_MANIFEST_SHA256'),threads=1,**options)
     elif backend=='hf':
         verify_model_manifest(directory,digest,kind='asr')
         import torch
@@ -346,7 +347,7 @@ def audio_signature(header):
         return False
 
 
-def create_app(runtime=None, *, runtime_loader=None):
+def create_app(runtime=None, *, runtime_loader=None, asr_loader=None, voice_guard=None):
     registry = CollectorRegistry()
     ProcessCollector(registry=registry)
     requests = Counter("speechsense_requests", "HTTP requests", ["route", "code"], registry=registry)
@@ -383,7 +384,8 @@ def create_app(runtime=None, *, runtime_loader=None):
         app.state.asr=r.asr if r is not None else None
         if runtime is None:
             try:
-                app.state.asr=await run_in_threadpool(load_asr)
+                asr_factory = load_asr if asr_loader is None else asr_loader
+                app.state.asr=await run_in_threadpool(asr_factory)
             except Exception:
                 logger.warning('ASR artifact initialization failed; audio unavailable')
         app.state.asr_only_enabled=os.environ.get('SPEECHSENSE_ASR_ONLY_ENABLED','0')=='1'
@@ -486,6 +488,13 @@ def create_app(runtime=None, *, runtime_loader=None):
                         stages.labels('asr').observe(time.perf_counter()-started)
                     if not isinstance(text,str) or not text.strip():
                         return recorded(response('asr_error',rid,422))
+                    if voice_guard is not None:
+                        disposition = voice_guard(text)
+                        if disposition == 'asr_error':
+                            return recorded(response('asr_error',rid,422))
+                        if disposition == 'ood':
+                            ood_reasons.labels('other').inc()
+                            return recorded(response('ood',rid,text=text[:MAX_TEXT],model_version=r.model_version if r is not None else None))
                     if r is None:
                         return recorded(response('service_unavailable',rid,503,text=text[:MAX_TEXT]))
                     return recorded(await run_in_threadpool(classify,r,text,rid,stages,ood_reasons))
