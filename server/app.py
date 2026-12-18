@@ -75,6 +75,8 @@ class Runtime:
     thresholds: tuple[float, float, float] = (0., 0., 0.)
     ood_reason: Callable[[str], str | None] | None = None
     ood_artifact_sha: str | None = None
+    sentiment_artifact_sha: str | None = None
+    ood_artifact_version: str | None = None
 
 
 def clean_text(text):
@@ -184,7 +186,7 @@ def verify_model_manifest(directory, expected_sha, version=None, kind='sentiment
         with path.open("rb") as f:
             if hashlib.file_digest(f,"sha256").hexdigest()!=digest:
                 raise ValueError("Model file checksum mismatch")
-    if kind=="asr": return None
+    if kind=="asr": return info['model_version']
     thresholds=tuple(info.get("decision_policy",{}).get("thresholds",()))
     policy((1.,0.,0.),thresholds)
     return thresholds
@@ -309,7 +311,8 @@ def load_runtime(ood_loader=None):
         return None
     thresholds=verify_model_manifest(model_dir,model_sha,version)
     loader = load_ood_component if ood_loader is None else ood_loader
-    reason=loader(ood_path,ood_sha,os.environ.get('SPEECHSENSE_OOD_FORMAT','legacy-pickle'))
+    ood_format=os.environ.get('SPEECHSENSE_OOD_FORMAT','legacy-pickle')
+    reason=loader(ood_path,ood_sha,ood_format)
     import torch
     from transformers import AutoConfig, AutoTokenizer, AutoModelForSequenceClassification
     cfg=AutoConfig.from_pretrained(model_dir,local_files_only=True)
@@ -324,7 +327,7 @@ def load_runtime(ood_loader=None):
     device=torch.device('cuda' if torch.cuda.is_available() else 'cpu')
     model.to(device).eval()
     max_length=int(os.environ.get('SPEECHSENSE_MAX_LENGTH','128'))
-    if not max(1, tokenizer.num_special_tokens_to_add(pair=False))<=max_length<=int(getattr(cfg,'max_position_embeddings',512)):
+    if not 1+tokenizer.num_special_tokens_to_add(pair=False)<=max_length<=int(getattr(cfg,'max_position_embeddings',512)):
         raise ValueError('Invalid token limit')
     def sentiment(text):
         inputs, input_tokens, analyzed_tokens = tokenize_sentiment_input(tokenizer, text, max_length)
@@ -333,7 +336,8 @@ def load_runtime(ood_loader=None):
         return SentimentPrediction(probabilities, input_tokens, analyzed_tokens)
     def ood(text):
         return reason(text) is not None
-    return Runtime(sentiment,ood,version,None,thresholds,reason,ood_sha)
+    return Runtime(sentiment,ood,version,None,thresholds,reason,ood_sha,
+                   model_sha,f'{ood_format}-{ood_sha[:12]}')
 
 
 def load_asr(*, demo_repeat_guard=False):
@@ -348,8 +352,9 @@ def load_asr(*, demo_repeat_guard=False):
         from server.asr_cpu import load_cpu_asr
         options = {'demo_repeat_guard': True} if demo_repeat_guard else {}
         recognize=load_cpu_asr(directory,digest,os.environ.get('SPEECHSENSE_ASR_SOURCE_MANIFEST_SHA256'),threads=1,**options)
+        asr_version='whisper-small-973afd2-ct2-int8'
     elif backend=='hf':
-        verify_model_manifest(directory,digest,kind='asr')
+        asr_version=verify_model_manifest(directory,digest,kind='asr')
         import torch
         from transformers import AutoModelForSpeechSeq2Seq, AutoProcessor, pipeline
         device=0 if torch.cuda.is_available() else -1
@@ -370,6 +375,7 @@ def load_asr(*, demo_repeat_guard=False):
             with wave.open(str(decoded),'rb') as audio:
                 samples=np.frombuffer(audio.readframes(audio.getnframes()),dtype='<i2').astype(np.float32)/32768
             return recognize(samples)
+    asr.loaded_identity=(asr_version,digest)
     return asr
 
 
@@ -381,20 +387,31 @@ def audio_signature(header):
         return False
 
 
+LATENCY_BUCKETS = (.005,.01,.025,.05,.1,.25,.5,1,2.5,5,10,20,30,60,120,180,300)
+
+
 def create_app(runtime=None, *, runtime_loader=None, asr_loader=None, voice_guard=None):
     registry = CollectorRegistry()
     ProcessCollector(registry=registry)
     requests = Counter("speechsense_requests", "HTTP requests", ["route", "code"], registry=registry)
     outcomes = Counter("speechsense_predictions", "Prediction outcomes", ["status", "sentiment"], registry=registry)
     ood_reasons = Counter("speechsense_ood_rejections", "OOD rejection counts by fixed reason", ["reason"], registry=registry)
-    latency = Histogram("speechsense_request_seconds", "Request latency", ["route"], registry=registry)
-    stages = Histogram("speechsense_stage_seconds", "Inference stage latency", ["stage"], registry=registry)
+    latency = Histogram("speechsense_request_seconds", "Request latency", ["route"], buckets=LATENCY_BUCKETS, registry=registry)
+    stages = Histogram("speechsense_stage_seconds", "Inference stage latency", ["stage"], buckets=LATENCY_BUCKETS, registry=registry)
+    startup = Histogram("speechsense_startup_seconds", "App startup through model loading", buckets=LATENCY_BUCKETS, registry=registry)
+    loaded_info = Gauge("speechsense_loaded_artifact_info", "Verified and loaded model artifact", ["kind","version","sha256"], registry=registry)
     confidence = Histogram("speechsense_confidence", "Chosen-class probability", buckets=(.1,.2,.3,.4,.5,.6,.7,.8,.9,1), registry=registry)
     length = Histogram("speechsense_text_length", "Input text length in characters", buckets=(10,50,100,200,500,1000,5000,10000), registry=registry)
     active = Gauge("speechsense_active_requests", "In-flight prediction requests", registry=registry)
     readiness = Gauge("speechsense_model_ready", "Model readiness", ["kind"], registry=registry)
     model_info = Gauge("speechsense_model_info","Loaded model version",["version"],registry=registry)
     ood_info = Gauge("speechsense_ood_artifact_info","Loaded OOD artifact digest",["sha256"],registry=registry)
+    def report_identity(kind, version, digest):
+        # Never use paths, input, env dumps, exception bodies or unbounded labels.
+        if (isinstance(version,str) and re.fullmatch(r"[a-zA-Z0-9._:-]{1,100}",version)
+                and isinstance(digest,str) and re.fullmatch(r"[a-f0-9]{64}",digest)):
+            loaded_info.labels(kind,version,digest).set(1)
+
     def recorded(result):
         body = json.loads(result.body)
         outcomes.labels(body["status"], body["sentiment"] or "none").inc()
@@ -407,6 +424,7 @@ def create_app(runtime=None, *, runtime_loader=None, asr_loader=None, voice_guar
         return result
     @asynccontextmanager
     async def lifespan(app):
+        init_started=time.perf_counter()
         app.state.lock=asyncio.Lock()
         try:
             loader = load_runtime if runtime_loader is None else runtime_loader
@@ -429,7 +447,14 @@ def create_app(runtime=None, *, runtime_loader=None, asr_loader=None, voice_guar
         readiness.labels("text").set(int(r is not None))
         readiness.labels("asr").set(int(app.state.asr is not None))
         readiness.labels("audio").set(int(r is not None and app.state.asr is not None))
-        if r is not None: model_info.labels(r.model_version).set(1)
+        if r is not None:
+            model_info.labels(r.model_version).set(1)
+            report_identity("sentiment",r.model_version,r.sentiment_artifact_sha)
+            report_identity("ood",r.ood_artifact_version,r.ood_artifact_sha)
+        asr_identity=getattr(app.state.asr,'loaded_identity',None)
+        if asr_identity:
+            report_identity("asr",*asr_identity)
+        startup.observe(time.perf_counter()-init_started)
         yield
     app=FastAPI(title='SpeechSense',version='1.0',lifespan=lifespan)
     @app.middleware("http")
