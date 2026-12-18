@@ -58,7 +58,9 @@ def verify_commit(repo, revision):
     )
 
 
-def stage(repo, revision, bundle, destination):
+def stage(repo, revision, bundle, destination, profile="public"):
+    if profile not in ("public", "staging"):
+        raise ValueError("Unknown upload context profile")
     items = verify_bundle(bundle)
     code = verify_commit(repo, revision)
     destination = Path(destination)
@@ -70,7 +72,21 @@ def stage(repo, revision, bundle, destination):
             if any(not (m.isfile() or m.isdir()) for m in members):
                 raise ValueError("Unexpected non-file in Git source")
             archive.extractall(destination, members=members, filter="data")
-        shutil.copyfile(destination / "server" / "Dockerfile.provisional", destination / "Dockerfile")
+        dockername = "Dockerfile.technical-stage" if profile == "staging" else "Dockerfile.provisional"
+        dockerfile = destination / "server" / dockername
+        shutil.copyfile(dockerfile, destination / "Dockerfile")
+        if profile == "staging":
+            # Use identical source at both root and the existing dashboard path.
+            shutil.copyfile(dockerfile, destination / "server" / "Dockerfile")
+            (destination / "railway.toml").write_text(
+                '[build]\n'
+                'dockerfilePath = "Dockerfile"\n'
+                '[deploy]\n'
+                'startCommand = "python -m server.provisional_stage"\n'
+                'healthcheckPath = "/health"\n'
+                'healthcheckTimeout = 120\n',
+                encoding="utf-8",
+            )
         private = destination / "private-provisional-models" / PROFILE
         (private / "sentiment").mkdir(mode=0o700, parents=True)
         for name in items:
@@ -87,4 +103,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for option in ("repo", "revision", "bundle", "destination"):
         parser.add_argument("--" + option, required=True)
+    parser.add_argument("--profile", choices=("public", "staging"), default="public")
     stage(**vars(parser.parse_args()))

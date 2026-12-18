@@ -118,3 +118,39 @@ class PublicProvisionalTests(unittest.TestCase):
         ]:
             with self.subTest(replacement=replacement), self.assertRaises(ValueError):
                 p.validate_profile(self.config() | image | replacement)
+
+    def test_stage_exact_service_and_disjoint_authenticated_marker(self):
+        from fastapi.testclient import TestClient
+        from server import provisional_stage as stage
+
+        secret = "1" * 64
+        cfg = stage.EXACT_SERVICE | {"SPEECHSENSE_DEMO_API_KEY": secret}
+        stage.validate_staging(cfg)
+        for override in [
+            {"RAILWAY_SERVICE_ID": "other"},
+            {"RAILWAY_SERVICE_NAME": "server"},
+            {"RAILWAY_PUBLIC_DOMAIN": "example.invalid"},
+            {"BOT_TOKEN": "unexpected"},
+            {"SPEECHSENSE_ASR_MANIFEST_SHA256": "a" * 64},
+        ]:
+            with self.subTest(override=override), self.assertRaises(ValueError):
+                stage.validate_staging(cfg | override)
+        runtime = SimpleNamespace(asr=None, model_version=p.SENTIMENT_VERSION,
+                                  sentiment_artifact_sha=p.SENTIMENT_MANIFEST, ood_artifact_sha=p.OOD_SHA,
+                                  ood_artifact_version="portable-v1-char-c8")
+        def asr(_):
+            return "sample"
+        asr.loaded_identity = (p.ASR_VERSION, stage.CT2_SHA)
+        with (patch.dict("os.environ", cfg, clear=True),
+              patch.object(stage, "verify_ct2") as verified,
+              patch.object(p, "load_runtime", return_value=runtime),
+              patch.object(p, "load_asr", return_value=asr)):
+            with TestClient(stage.create_staging_app()) as client:
+                self.assertEqual(200, client.get("/health").status_code)
+                self.assertEqual(404, client.get("/ready").status_code)
+                self.assertEqual(404, client.get("/metrics", headers={"X-SpeechSense-Demo-Key": secret}).status_code)
+                reply = client.get("/ready", headers={"X-SpeechSense-Stage-Key": secret})
+                self.assertEqual(200, reply.status_code)
+                self.assertEqual(stage.STAGE_MODE, reply.headers[p.HEADER])
+                self.assertNotEqual(p.PROFILE, reply.headers[p.HEADER])
+            verified.assert_called_once()

@@ -52,8 +52,7 @@ def load_provisional_ood(path, digest, artifact_format):
     return artifact.reason
 
 
-def create_provisional_app():
-    validate_profile(os.environ)
+def create_checked_app(*, mode, staging_key=None):
     expected_asr = (ASR_VERSION, os.environ["SPEECHSENSE_ASR_MANIFEST_SHA256"])
     app = create_app(
         runtime_loader=lambda: load_runtime(ood_loader=load_provisional_ood),
@@ -79,19 +78,32 @@ def create_provisional_app():
 
     @app.middleware("http")
     async def identify_provisional_release(request, call_next):
+        if staging_key is not None:
+            if request.method == "GET" and request.url.path == "/health":
+                return await call_next(request)
+            from hmac import compare_digest
+            from fastapi.responses import JSONResponse
+
+            raw = request.headers.get("X-SpeechSense-Stage-Key", "")
+            if not re.fullmatch(r"[a-f0-9]{64}", raw) or not compare_digest(raw, staging_key):
+                return JSONResponse(status_code=404, content={"detail": "Not found"})
         response = await call_next(request)
-        response.headers[HEADER] = PROFILE
+        response.headers[HEADER] = mode
         return response
 
     return app
 
-def main():
+def create_provisional_app():
+    validate_profile(os.environ)
+    return create_checked_app(mode=PROFILE)
+
+
+def serve_app(app):
     """Bind the Railway private IPv4/IPv6 transport before starting the ASGI server."""
     import socket
     import uvicorn
 
     port = int(os.environ.get("PORT", "8000"))
-    app = create_provisional_app()
     with socket.socket(socket.AF_INET6, socket.SOCK_STREAM) as listener:
         listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         listener.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
@@ -102,4 +114,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    serve_app(create_provisional_app())
