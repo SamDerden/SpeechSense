@@ -11,6 +11,7 @@ import subprocess
 import tarfile
 
 from server.provisional_pins import OOD_SHA, PROFILE, SENTIMENT_MANIFEST, SENTIMENT_VERSION
+from server.provisional_public_boot import PUBLIC_COMPAT_MARKER, PUBLIC_SENTINEL
 
 
 STAGE_COMPAT_RELATIVE_PATH = "server/demo_verified_launcher.py"
@@ -29,6 +30,17 @@ def stage_compat_source(profile):
     if profile == "staging":
         return STAGE_COMPAT_SOURCE
     raise ValueError("Unknown upload context profile")
+
+
+def public_app_source(source):
+    """Replace exactly the final standard boot binding only in the private upload."""
+    anchor = "\napp=create_app()"
+    if source.rstrip().count(anchor) != 1 or not source.rstrip().endswith(anchor):
+        raise ValueError("Unexpected standard ASGI binding; refusing to package")
+    return source.rstrip()[:-len(anchor)] + (
+        "\nfrom server.provisional_public_boot import create_public_upload_app as _private_upload_app\n"
+        "app = _private_upload_app()\n"
+    )
 
 
 def digest(path):
@@ -95,12 +107,20 @@ def stage(repo, revision, bundle, destination, profile="public"):
         if launcher is not None:
             with compat_path.open("x", encoding="utf-8") as handle:
                 handle.write(launcher)
+        marker = destination / "server" / PUBLIC_SENTINEL
+        if marker.exists() or marker.is_symlink():
+            raise ValueError("Archive contains stale public-upload marker")
+        if profile == "public":
+            app_file = destination / "server" / "app.py"
+            app_file.write_text(public_app_source(app_file.read_text(encoding="utf-8")), encoding="utf-8")
+            with marker.open("x", encoding="utf-8") as handle:
+                handle.write(PUBLIC_COMPAT_MARKER + "\n")
         dockername = "Dockerfile.technical-stage" if profile == "staging" else "Dockerfile.provisional"
         dockerfile = destination / "server" / dockername
         shutil.copyfile(dockerfile, destination / "Dockerfile")
+        # Both currently verified dashboard/default paths use identical image content.
+        shutil.copyfile(dockerfile, destination / "server" / "Dockerfile")
         if profile == "staging":
-            # Use identical source at both root and the existing dashboard path.
-            shutil.copyfile(dockerfile, destination / "server" / "Dockerfile")
             (destination / "railway.toml").write_text(
                 '[build]\n'
                 'dockerfilePath = "Dockerfile"\n'

@@ -169,3 +169,59 @@ class PublicProvisionalTests(unittest.TestCase):
             exec(compile(source, "server/demo_verified_launcher.py", "exec"), {"__name__": "__main__"})
             factory.assert_called_once_with()
             serve.assert_called_once_with(sentinel)
+
+    def test_public_upload_source_changes_only_exact_final_binding(self):
+        from server.stage_provisional_build import public_app_source
+
+        src = "def create_app():\n    return 'standard'\n\napp=create_app()\n"
+        self.assertIn("return 'standard'", public_app_source(src))
+        with self.assertRaises(ValueError):
+            public_app_source(src.replace("app=create_app()", "other=create_app()"))
+        with self.assertRaises(ValueError):
+            public_app_source(src + "unexpected = True\n")
+
+        # Existing Railway Uvicorn resolves exactly server.app:app;
+        # use its real import resolver against the in-memory packaged binding.
+        import importlib
+        from uvicorn.importer import import_from_string
+        from server import provisional_public_boot as boot
+        marker = object()
+        original_app = importlib.import_module("server.app")
+        with patch.object(boot, "create_public_upload_app", return_value=marker) as start:
+            scope = {"__name__": "server.app"}
+            exec(compile(public_app_source(src), "server/app.py", "exec"), scope)
+            with patch.object(original_app, "app", scope["app"]):
+                self.assertIs(marker, import_from_string("server.app:app"))
+            start.assert_called_once_with()
+
+    def test_public_upload_validates_existing_asr_before_process_local_changes(self):
+        import os
+        from pathlib import Path
+        from server import provisional_public_boot as boot
+
+        config = boot.EXACT_PUBLIC | {"SPEECHSENSE_ASR_DIR": "/models/whisper-ct2"}
+        self.assertEqual(Path("/models/whisper-ct2"), boot.validate_public_image(config, 10001))
+        for changed in [
+            {"RAILWAY_SERVICE_ID": "other"},
+            {"RAILWAY_PRIVATE_DOMAIN": "speechsense-demo.railway.internal"},
+            {"RAILWAY_PUBLIC_DOMAIN": "outside.invalid"},
+            {"SPEECHSENSE_ASR_DIR": "/models/../outside"},
+            {"SPEECHSENSE_ASR_ONLY_ENABLED": "0"},
+            {"SPEECHSENSE_ASR_MANIFEST_SHA256": "a" * 64},
+        ]:
+            with self.subTest(changed=changed), self.assertRaises(ValueError):
+                boot.validate_public_image(config | changed, 10001)
+        with self.assertRaises(ValueError):
+            boot.validate_public_image(config, 0)
+        sentinel = object()
+        with (patch.dict("os.environ", config, clear=True),
+              patch("os.geteuid", return_value=10001),
+              patch.object(Path, "read_text", return_value=boot.PUBLIC_COMPAT_MARKER),
+              patch.object(Path, "resolve", autospec=True, side_effect=lambda path, **kwargs: path),
+              patch("server.asr_cpu.verify_ct2") as verify,
+              patch.object(p, "create_provisional_app", return_value=sentinel)):
+            self.assertIs(sentinel, boot.create_public_upload_app())
+            verify.assert_called_once_with(Path(config["SPEECHSENSE_ASR_DIR"]), boot.ASR_CT2_SHA, boot.ASR_SOURCE_SHA)
+            self.assertEqual("0", os.environ["SPEECHSENSE_ASR_ONLY_ENABLED"])
+            self.assertEqual(config["SPEECHSENSE_ASR_DIR"], os.environ["SPEECHSENSE_ASR_DIR"])
+            self.assertEqual(p.IMAGE_ROOT + "/ood-char-c8.json", os.environ["SPEECHSENSE_OOD_PATH"])
