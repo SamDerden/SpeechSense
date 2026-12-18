@@ -22,7 +22,8 @@ jobs:
         with:
           python-version: "3.11"
       - run: command -v ffprobe || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
-      - run: python -m pip install --only-binary=:all: pyarrow==21.0.0
+      - run: |
+          python -m pip install --only-binary=:all: pyarrow==21.0.0
       - run: python reports/ood_completion/external/collect_fleurs.py --out /tmp/real-audio --work /tmp/real-source
       - run: docker build -f server/Dockerfile -t speechsense-asr-natural .
       - name: Проверка лицензированной реальной речи с точным Whisper Small INT8
