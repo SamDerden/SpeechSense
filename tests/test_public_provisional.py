@@ -85,13 +85,16 @@ class PublicProvisionalTests(unittest.TestCase):
                 self.assertEqual(p.PROFILE, ready.headers[p.HEADER])
                 self.assertIs(ready.json()["asr_only_available"], False)
 
-    def test_telegram_provisional_label_without_relabeling_demo(self):
-        from telegram_bot.bot import PROVISIONAL_BANNER, result_for_route
+    def test_telegram_does_not_repeat_backend_profile_in_visible_output(self):
+        from telegram_bot.bot import result_for_route
         result = {"status": "ood", "text": "код"}
-        self.assertTrue(result_for_route(result, demo=False, profile=p.PROFILE).startswith(PROVISIONAL_BANNER))
-        self.assertFalse(result_for_route(result, demo=True, profile=p.PROFILE).startswith(PROVISIONAL_BANNER))
-        self.assertFalse(result_for_route(result, demo=False, profile=None).startswith(PROVISIONAL_BANNER))
-        self.assertFalse(result_for_route({"status": "timeout"}, demo=False, profile=p.PROFILE).startswith(PROVISIONAL_BANNER))
+        self.assertEqual(result_for_route(result, demo=False, profile=None),
+                         result_for_route(result, demo=False, profile=p.PROFILE))
+        self.assertNotIn("Предварительная версия анализа",
+                         result_for_route(result, demo=False, profile=p.PROFILE))
+        self.assertIn("📝 Текст: код", result_for_route(result, demo=False, profile=p.PROFILE))
+        self.assertNotIn("Предварительная версия анализа",
+                         result_for_route({"status": "timeout"}, demo=False, profile=p.PROFILE))
 
     def test_existing_voice_loop_and_count_guards_are_preserved(self):
         from server.demo_app import demo_voice_guard

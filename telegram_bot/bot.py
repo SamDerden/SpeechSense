@@ -114,7 +114,7 @@ def render_result(result):
     if not isinstance(status,str):
         return ERRORS['model_error']
     if status=='ood' and result.get('text'):
-        return 'Текст: '+display_text(result['text'])+'\n\n'+ERRORS['ood']
+        return '📝 Текст: '+display_text(result['text'])+'\n\n'+ERRORS['ood']
     if status=='service_unavailable' and isinstance(result.get('text'),str) and result['text'].strip():
         return 'Распознанный текст: '+display_text(result['text'])+'\n\nТональность временно недоступна. Режим только расшифровки (предварительная модель ASR).'
     if status!='ok':
@@ -143,7 +143,7 @@ def render_result(result):
     distribution = '\n'.join(f'{face} {LABELS[key]}: {p[key]:.1%}' for key, face in (
         ('negative', '😤'), ('neutral', '😶'), ('positive', '🤩'),
     ))
-    return '✅ Результат анализа\n\n'+warning+'Текст: '+text+'\nТональность: '+LABELS[sentiment]+'\n\n'+distribution
+    return '✅ Результат анализа\n\n'+warning+'📝 Текст: '+text+'\n🎭 Тональность: '+LABELS[sentiment]+'\n\n'+distribution
 
 
 def demo_allowlist(mode, raw_ids):
@@ -178,15 +178,11 @@ def demo_allows_message(message, allowlist):
 
 
 PROVISIONAL_PROFILE = 'public-provisional-char-c8-tiny2-v1'
-PROVISIONAL_BANNER = '🧪 Предварительная версия анализа\n\n'
 
 
 def result_for_route(result, *, demo, profile):
-    text = render_result(result)
-    if (not demo and profile == PROVISIONAL_PROFILE
-            and result.get('status') in ('ok', 'ood')):
-        return PROVISIONAL_BANNER + text
-    return text
+    # The backend still identifies its provisional release; don't repeat that in each result.
+    return render_result(result)
 
 
 DEMO_BANNER = 'Демо-режим · не production\n\n'
