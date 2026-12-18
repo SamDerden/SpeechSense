@@ -454,3 +454,79 @@ def test_whisper_repeat_options_are_demo_only(monkeypatch):
     assert calls[0]['condition_on_previous_text'] is True and 'no_repeat_ngram_size' not in calls[0]
     assert calls[1]['condition_on_previous_text'] is False and calls[1]['no_repeat_ngram_size']==4
     assert 'max_new_tokens' not in calls[1]
+
+
+def test_truncation_metadata_and_warning_across_routes():
+    from server.app import SentimentPrediction
+    from telegram_bot.bot import render_result
+    transcript = ['Короткий текст']
+    def predict(text):
+        count=134 if text.startswith('Длинный') else 5
+        return SentimentPrediction((.8,.1,.1),count,min(count,128))
+    r=Runtime(predict,lambda text:text=='Не по теме','sentiment-fixture',lambda _:transcript[0])
+    audio={'file':('fixture.ogg',b'OggSsample','audio/ogg')}
+    with TestClient(create_app(r,voice_guard=lambda t:None)) as c:
+        for text, expected in (('Короткий текст',False),
+                               ('Длинный текст https://example.com/',True),
+                               ('Не по теме',None)):
+            transcript[0]=text
+            t=c.post('/v1/predict/text',json={'text':text}).json()
+            a=c.post('/v1/predict/audio',files=audio).json()
+            for item in (t,a):
+                assert item['input_truncated'] is expected
+                assert ('⚠️' in render_result(item)) is bool(expected)
+                if expected:
+                    assert (item['input_token_count'],item['analyzed_token_count'])==(134,128)
+                    assert '128 из 134 токенов' in render_result(item)
+                    assert text in render_result(item)
+            assert t.pop('request_id') != a.pop('request_id') and t==a
+
+
+def test_sentiment_count_uses_real_wordpiece_and_special_tokens():
+    tokenizers=pytest.importorskip('tokenizers')
+    transformers=pytest.importorskip('transformers')
+    pytest.importorskip('torch')
+    from server.app import tokenize_sentiment_input
+    vocab={'[PAD]':0,'[UNK]':1,'[CLS]':2,'[SEP]':3,'четыре':4,'за':5,'##каза':6,'пришли':7}
+    backend=tokenizers.Tokenizer(tokenizers.models.WordPiece(vocab,unk_token='[UNK]'))
+    backend.pre_tokenizer=tokenizers.pre_tokenizers.Whitespace()
+    backend.post_processor=tokenizers.processors.TemplateProcessing(
+        single='[CLS] $A [SEP]',special_tokens=[('[CLS]',2),('[SEP]',3)])
+    tokenizer=transformers.PreTrainedTokenizerFast(
+        tokenizer_object=backend,unk_token='[UNK]',pad_token='[PAD]',cls_token='[CLS]',sep_token='[SEP]')
+    x,total,used=tokenize_sentiment_input(tokenizer,'четыре заказа пришли',5)
+    assert (total,used)==(6,5)
+    assert x['input_ids'][0].tolist()==[2,4,5,6,3]
+    _,total,used=tokenize_sentiment_input(tokenizer,'четыре заказа',5)
+    assert (total,used)==(5,5)
+
+
+def test_loaded_artifact_diagnostics_and_startup_are_safe():
+    def asr(_): return 'secret fixture'
+    asr.loaded_identity=('whisper-small-973afd2-ct2-int8','a'*64)
+    r=Runtime(lambda _:(.8,.1,.1),lambda _:False,'ready-v2',asr,
+              ood_artifact_sha='b'*64,sentiment_artifact_sha='c'*64,
+              ood_artifact_version='portable-v1-candidate')
+    with TestClient(create_app(r)) as c:
+        assert c.get('/ready').status_code==200
+        metrics=c.get('/metrics').text
+    for kind, h in (('asr','a'),('ood','b'),('sentiment','c')):
+        assert f'kind="{kind}",sha256="{h*64}"' in metrics
+    assert 'speechsense_startup_seconds_count 1.0' in metrics
+    assert 'secret fixture' not in metrics
+
+
+def test_release_packet_blocks_demo_or_mismatched_hash():
+    from scripts.check_bot_release import verify, latency_summary
+    assert latency_summary([.3,.1,.2,1.0])==dict(n=4,p50_seconds=.2,p95_seconds=1.0)
+    packet={'revision':'a'*40, 'artifacts':{k:dict(version=k,sha256='a'*64,verify='PASS',verification_ref='fixture') for k in ('asr','ood','sentiment')},
+            'rollback':dict(prior_revision='b'*40,tested=True,evidence_ref='fixture')}
+    packet['artifacts']['asr']['backend']='whisper-small-ct2-int8'
+    packet['gates']={k:dict(decision='PASS',scope='production',artifact_sha256='a'*64,reviewer='fixture',evidence_ref='fixture') for k in ('ood','sentiment')}
+    assert not verify(packet,'prepare')[0]
+    assert verify(packet,'public')[0]
+    packet['gates']['ood']['scope']='demo'
+    assert any('ood: independent production PASS' in e for e in verify(packet,'prepare')[0])
+    packet['gates']['ood']['scope']='production'
+    packet['gates']['sentiment']['artifact_sha256']='b'*64
+    assert any('sentiment: independent production PASS' in e for e in verify(packet,'prepare')[0])
