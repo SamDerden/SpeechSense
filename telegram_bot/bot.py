@@ -13,7 +13,7 @@ from contextlib import asynccontextmanager
 LABELS = {'neutral':'Нейтральная','positive':'Позитивная','negative':'Негативная'}
 MAX_AUDIO = 20 * 1024 * 1024
 MAX_AUDIO_SECONDS = 600
-ERRORS = {'ood':'Сообщение вне целевого домена: не могу достоверно определить тональность.','invalid_input':'Некорректный или слишком большой файл/текст.','asr_error':'Не удалось распознать речь.','model_error':'Ошибка модели. Попробуйте позже.','service_unavailable':'Сервис анализа пока недоступен.'}
+ERRORS = {'ood':'Сообщение не похоже на отзыв. Тональность не определена.','invalid_input':'Некорректный или слишком большой файл/текст.','asr_error':'Не удалось распознать речь.','model_error':'Ошибка модели. Попробуйте позже.','service_unavailable':'Сервис анализа пока недоступен.'}
 
 
 MAX_PENDING = 4
@@ -140,7 +140,10 @@ def render_result(result):
             warning=f'⚠️ Для тональности учтено {analyzed} из {total} токенов. Остальной текст модель не анализировала.\n\n'
         else:
             warning='⚠️ Модель оценила только часть сообщения из-за ограничения длины.\n\n'
-    return 'Результат анализа\n\n'+warning+'Текст: '+text+'\nТональность: '+LABELS[sentiment]+'\nУверенность: '+f'{p[sentiment]:.1%}'+'\n\n'+'\n'.join(f'{LABELS[k]}: {p[k]:.1%}' for k in LABELS)
+    distribution = '\n'.join(f'{face} {LABELS[key]}: {p[key]:.1%}' for key, face in (
+        ('negative', '😤'), ('neutral', '😶'), ('positive', '🤩'),
+    ))
+    return '✅ Результат анализа\n\n'+warning+'Текст: '+text+'\nТональность: '+LABELS[sentiment]+'\n\n'+distribution
 
 
 def demo_allowlist(mode, raw_ids):
