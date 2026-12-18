@@ -1,21 +1,41 @@
 # SpeechSense
 
-Сервис классификации тональности русскоязычных голосовых и текстовых сообщений в Telegram. Классы: 0 Neutral, 1 Positive, 2 Negative. OOD — отдельный статус.
+SpeechSense анализирует тональность русскоязычных текстовых и голосовых сообщений в Telegram. Для текста бот вызывает API напрямую. Для голоса сервер сначала выполняет транскрипцию Whisper, затем отправляет полученный текст в тот же конвейер. OOD-фильтр отделяет сообщения вне домена от Neutral; для OOD или ошибки сервис не возвращает выдуманную тональность.
 
-[Telegram-бот](https://t.me/SpeechSenceBot) · [Итоговый ноутбук](https://colab.research.google.com/github/SamDerden/SpeechSense/blob/main/notebooks/09_final_homework.ipynb) · [Управляющий ноутбук](notebooks/00_Kaggle_runner.ipynb) · [Data Protocol V2](docs/DATA_PROTOCOL_V2.md)
+[Бот @SpeechSenceBot](https://t.me/SpeechSenceBot) · [Kaggle: трансформеры V2](https://www.kaggle.com/code/samderden/speechsense-transformers-v2-v4) · [Результаты и выборки](docs/RESEARCH_RESULTS.md) · [Воспроизведение](docs/REPRODUCIBILITY.md)
 
-[Архитектура](docs/ARCHITECTURE.md) · [Требования](docs/REQUIREMENTS.md) · [Политика сохранения экспериментов](docs/EXPERIMENT_MIGRATION.md) · [Сценарий защиты](docs/ACADEMIC_DEFENSE.md)
+## Конвейер и контракт
 
-Исходный архив сохранён. V2: 223 998 записей, Train/Validation/Test 167 999/33 599/22 400, подтверждены нулевые пересечения проверяемых ключей. Исторический V1 сохранён. Полноценная научная оценка V2 требует GATE A/B; smoke не заменяет Full. Подтверждённая конфигурация Railway использует ревизию `cbfd666cb7d5f9e87659cf1bbdc113a668b62969`; новые исследовательские веса пока не развёрнуты.
+- **Telegram + FastAPI.** Бот использует `POST /v1/predict/text` и `POST /v1/predict/audio`; обе ветки возвращают единый формат результата. Голосовой ответ содержит транскрипцию.
+- **Три класса.** `0 Neutral`, `1 Positive`, `2 Negative`. OOD, ошибки ввода/ASR и недоступность модели — отдельные статусы.
+- **Разделение исследования и поставки.** Релизный контракт предусматривает один дообученный sentiment-трансформер, отдельный OOD и Whisper Small INT8. Сервер проверяет локальные артефакты и контрольные суммы. Исследовательские ансамбли не являются компонентами этого контракта. Полный продакшен-комплект и его сквозная приёмка здесь не заявлены.
 
-## Production и исследование
+Подробности: [архитектура](docs/ARCHITECTURE.md), [API](docs/API_CONTRACT.md), [сервер](server/README.md), [бот](telegram_bot/README.md).
 
-Production: один лучший одиночный дообученный трансформер + OOD + Whisper Small INT8. Остальные модели и ансамбли — только исследование; они не развёртываются в Railway. Общий научный рейтинг и выбор production-кандидата фиксируются отдельно по Validation.
+## Данные и измерения
 
-## OOD — исследования и приёмка 17.12.2026
+В исходном архиве **224 264** строки. После фиксации V2 остаётся **223 998**: Train **167 999**, Validation **33 599**, Test **22 400**. Выбор модели идёт по Macro-F1 на Validation. Test не используется для подбора и не открывается до Gate B. [Протокол и контрольные суммы](docs/DATA_PROTOCOL_V2.md).
 
-[Исполненный ноутбук OOD](notebooks/07_OOD_detection.ipynb) · [Результаты и воспроизведение](reports/ood_completion/README.md) · [Карточка модели и данных](reports/ood_completion/MODEL_DATA_CARD.md) · [Установка и откат](reports/ood_completion/DEPLOY_ROLLBACK.md).
+| Опыт | Выборка | Подтверждённое измерение |
+|---|---|---|
+| TF‑IDF + Logistic Regression | Историческая Validation | Macro-F1 **0,7482**; accuracy **0,7599** |
+| BiLSTM + Navec, CrossEntropy | Историческая Validation | Macro-F1 **0,7650**; accuracy **0,7789** |
+| RuBERT, эпоха 2 | Историческая Validation, не V2 | Macro-F1 **0,8013**; accuracy **0,8101** |
+| RuBERT-tiny2, без настройки порогов | Validation V2, **33 599** | Macro-F1 **0,7810** |
+| Whisper Small INT8 | 15 лицензированных коротких записей, целевой Docker | WER **13,43%** (9/67 слов), 0 пустых расшифровок |
 
-На полном sentiment Validation V2 (33 599 отзывов) исправленный каскад отклонил 29 вместо 189 (0.0863% вместо 0.5625%). В отдельной синтетической OOD-серии combined word+char LR показал Macro-F1 1.0 на 420 Validation и 414 synthetic holdout. Это не независимая оценка естественной речи. Сохранены baseline, артефакты и фактические outputs. Безопасный JSON-формат и API проверены в CI на синтетическом fixture; настоящее production переключение не выполнялось.
+[Все сохранённые значения и ограничения сравнения](docs/RESEARCH_RESULTS.md). Реестр трансформеров содержит **5 базовых моделей и 32 дополнительные конфигурации**, а не 37 завершённых обучений. Weighted Top‑3 — отдельный трансформерный эксперимент; результат на полном Validation V2 не подтверждён.
 
-Дополнительная техническая приёмка: [52/52 Python и 23/23 Docker](reports/ood_completion/ACCEPTANCE_2026-12-17.md) — обученный синтетический fixture, без реальных production-весов. Общий FRR V2 на отзывах 0.0863%, но пропуск коротких отзывов (≤30 символов) 97.22%, сохраняется перекос по тональностям. Production gate не пройден, Railway не изменён.
+## Ноутбуки
+
+| Раздел | Вход |
+|---|---|
+| Данные и EDA | [01 EDA](notebooks/01_EDA.ipynb) |
+| Классические модели | [02 Classical](notebooks/02_classical_models.ipynb) |
+| Нейросети | [03 Neural](notebooks/03_neural_networks.ipynb) |
+| Трансформеры V2 | [Kaggle](https://www.kaggle.com/code/samderden/speechsense-transformers-v2-v4), [файл ноутбука](notebooks/Kaggle_Transformers_V2.ipynb), [Python-запуск](notebooks/Kaggle_Transformers_V2.py) |
+| ASR/TTS и OOD | [06 ASR/TTS](notebooks/06_ASR_TTS.ipynb), [07 OOD](notebooks/07_OOD_detection.ipynb) |
+| Бот и сервер | [Исходный Bot+Server](Bot%2BServer.ipynb) |
+| Итоговые учебные материалы | [08 Сравнение](notebooks/08_final_comparison.ipynb), [09 Итоговый ноутбук](notebooks/09_final_homework.ipynb) |
+
+Публичная доступность Kaggle без входа не подтверждена; версия в репозитории сохраняет структуру экспериментов, а отдельный скрипт закрепляет ревизию V5. Исходные учебные материалы и исторические результаты сохраняются отдельно от действующей серии. [Карта источников и архивных файлов](docs/REPRODUCIBILITY.md).
