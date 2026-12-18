@@ -19,11 +19,38 @@ def augment(train, technique, limit=3000, seed=42, device=-1):
     from huggingface_hub import HfApi
     api=HfApi()
     if technique=="back_translation":
-        from transformers import pipeline
-        names=["Helsinki-NLP/opus-mt-ru-en","Helsinki-NLP/opus-mt-en-ru"]
-        revisions=[api.model_info(n).sha for n in names]
-        forward=pipeline("translation",model=names[0],revision=revisions[0],device=device)
-        backward=pipeline("translation",model=names[1],revision=revisions[1],device=device)
+        from huggingface_hub import hf_hub_download
+        from transformers import AutoModelForSeq2SeqLM, AutoTokenizer, pipeline
+
+        names = ["Helsinki-NLP/opus-mt-ru-en", "Helsinki-NLP/opus-mt-en-ru"]
+        revisions = [
+            "7c84e70e05294db4fead6135d04585020413f78b",
+            "3ff4dbd98515ba253f08f183e0de0b7ccf189ee3",
+        ]
+        digests = [
+            "f73dc54675dc0da9ca6704098cadae3562f149b1f93c585f9d21c8502a760421",
+            "07f5d90a45955a73412a118f0635315a28ea5a5d82522f3be008e71d452526c0",
+        ]
+
+        def load_translation(name, revision, digest):
+            path = hf_hub_download(name, "model.safetensors", revision=revision)
+            with open(path, "rb") as weights:
+                if hashlib.file_digest(weights, "sha256").hexdigest() != digest:
+                    raise RuntimeError(f"SafeTensors SHA-256 mismatch: {name}")
+            return pipeline(
+                "translation",
+                model=AutoModelForSeq2SeqLM.from_pretrained(
+                    name, revision=revision, use_safetensors=True,
+                ),
+                tokenizer=AutoTokenizer.from_pretrained(name, revision=revision),
+                device=device,
+            )
+
+        forward, backward = (
+            load_translation(*spec)
+            for spec in zip(names, revisions, digests, strict=True)
+        )
+
         def transform(t):
             return backward(forward(t,truncation=True,max_length=128)[0]["translation_text"],truncation=True,max_length=128)[0]["translation_text"]
         attempts=2
