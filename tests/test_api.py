@@ -383,3 +383,74 @@ def test_private_telegram_demo_malformed_configuration_fails_closed(mode, ids):
     from telegram_bot.bot import demo_allowlist
     with pytest.raises(ValueError):
         demo_allowlist(mode, ids)
+
+
+@pytest.mark.parametrize("transcript,disposition", [
+    ("Один, два, три, четыре!", "ood"),
+    ("1 2 3 4", "ood"),
+    ("два три четыре " + "четыре " * 24 + "четы", "asr_error"),
+    ("добрый день " + "два три четыре " * 4, "asr_error"),
+    ("Да, да, я получила четыре письма.", None),
+    ("У встречи четыре пункта повестки.", None),
+    ("Спасибо, все четыре заказа пришли вовремя.", None),
+    ("Четыре дня задержки, это ужасно.", None),
+])
+def test_demo_voice_guard(transcript, disposition):
+    from server.demo_app import demo_voice_guard
+    assert demo_voice_guard(transcript) == disposition
+
+
+def test_demo_voice_guard_http_and_production_isolation():
+    from server.demo_app import demo_voice_guard
+    transcript = ['один два три четыре']
+    inference = []
+    def classify_fixture(text):
+        inference.append(text)
+        if 'спасибо' in text.lower():
+            return (.1,.8,.1)
+        if 'ужасно' in text.lower():
+            return (.1,.1,.8)
+        return (.8,.1,.1)
+    r = Runtime(classify_fixture, lambda _: False, 'voice-fixture', lambda _: transcript[0])
+    audio = {'file': ('fixture.ogg', b'OggSsample', 'audio/ogg')}
+    with TestClient(create_app(r, voice_guard=demo_voice_guard)) as c:
+        counting = c.post('/v1/predict/audio', files=audio)
+        assert counting.status_code==200 and counting.json()['status']=='ood'
+        assert counting.json()['text']=='один два три четыре'
+        assert counting.json()['probabilities'] is None
+        transcript[0] = 'два три четыре ' + 'четыре '*24 + 'четы'
+        loop = c.post('/v1/predict/audio', files=audio)
+        assert loop.status_code==422 and loop.json()['status']=='asr_error'
+        assert loop.json()['text'] is None and loop.json()['probabilities'] is None
+        assert not inference
+        for index, phrase in enumerate(('У встречи четыре пункта повестки.',
+                                        'Спасибо, все четыре заказа пришли вовремя.',
+                                        'Четыре дня задержки, это ужасно.')):
+            transcript[0] = phrase
+            voice = c.post('/v1/predict/audio', files=audio).json()
+            text = c.post('/v1/predict/text', json={'text':phrase}).json()
+            assert voice.pop('request_id') != text.pop('request_id')
+            assert voice == text and voice['sentiment_id'] == index
+    transcript[0] = 'один два три четыре'
+    with TestClient(create_app(r)) as c:
+        assert c.post('/v1/predict/audio', files=audio).json()['status']=='ok'
+
+
+def test_whisper_repeat_options_are_demo_only(monkeypatch):
+    import sys
+    from types import SimpleNamespace
+    from server import asr_cpu
+    calls=[]
+    class Model:
+        def __init__(self,*args,**kwargs): pass
+        def transcribe(self,samples,**kwargs):
+            calls.append(kwargs)
+            return iter([SimpleNamespace(text='нормальная фраза')]), None
+    monkeypatch.setitem(sys.modules, 'faster_whisper', SimpleNamespace(WhisperModel=Model))
+    monkeypatch.setattr(asr_cpu,'verify_ct2',lambda *args:None)
+    for demo in (False, True):
+        recognize = asr_cpu.load_cpu_asr('/fixture','sha','source',demo_repeat_guard=demo)
+        assert recognize(None)=='нормальная фраза'
+    assert calls[0]['condition_on_previous_text'] is True and 'no_repeat_ngram_size' not in calls[0]
+    assert calls[1]['condition_on_previous_text'] is False and calls[1]['no_repeat_ngram_size']==4
+    assert 'max_new_tokens' not in calls[1]
