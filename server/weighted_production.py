@@ -57,7 +57,7 @@ def app():
         ood_path = root / "ood.json"
         fetch(s3, bucket, key_ood, ood_path, sha_ood, size=3925486)
         artifact = PortableOOD.load(ood_path, sha_ood)
-        if artifact.production_eligible or artifact.policy != "model_only" or artifact.threshold != 0.275:
+        if artifact.production_eligible or artifact.policy != "model_only" or artifact.threshold != 0.2750000000000001:  # Exact serialized C8 threshold.
             raise ValueError("Wrong pinned interim OOD policy")
         reason = artifact.reason
         archive = root / "ensemble.tar"
