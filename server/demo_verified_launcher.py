@@ -74,6 +74,13 @@ def app():
     os.environ["SPEECHSENSE_OOD_FORMAT"] = "portable-v1"
     os.environ["SPEECHSENSE_WEIGHTED_CONFIG"] = str(config)
     os.environ["SPEECHSENSE_WEIGHTED_CONFIG_SHA256"] = CONFIG_SHA
+    asr = Path("/opt/speechsense/whisper-int8")
+    manifest = asr/"manifest.json"
+    provenance = json.loads(manifest.read_text())
+    os.environ["SPEECHSENSE_ASR_BACKEND"] = "ct2-int8"
+    os.environ["SPEECHSENSE_ASR_DIR"] = str(asr)
+    os.environ["SPEECHSENSE_ASR_MANIFEST_SHA256"] = digest(manifest)
+    os.environ["SPEECHSENSE_ASR_SOURCE_MANIFEST_SHA256"] = provenance["source_manifest_sha256"]
     result = factory()
     old = result.router.lifespan_context
     @asynccontextmanager
