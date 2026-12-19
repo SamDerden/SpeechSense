@@ -1,0 +1,787 @@
+{
+  "protocol": "development_only_no_test_no_deploy",
+  "model_train_unique_n": 45162,
+  "training_per_label": {
+    "0": 40085,
+    "1": 5077
+  },
+  "training_provenance": {
+    "authored_template_v2": 162,
+    "verified_v2_train_reviews": 720,
+    "tatoeba-deu": 10,
+    "tatoeba-eng": 121,
+    "massive-en-US": 125,
+    "tatoeba-ukr": 116,
+    "cpython": 92,
+    "synthetic_author_v1": 2311,
+    "massive_ru_train_weak_ood": 3303,
+    "v2:train:0": 12815,
+    "v2:train:1": 12589,
+    "v2:train:2": 12798
+  },
+  "authored_case_count_raw": 2311,
+  "ambiguous_context_required_count": 14,
+  "comparison": {
+    "legacy_public_dev_plus_verified_reviews": {
+      "char_c8": {
+        "n": 768,
+        "confusion": [
+          [
+            496,
+            1
+          ],
+          [
+            4,
+            267
+          ]
+        ],
+        "frr": 0.0020121,
+        "far": 0.0147601,
+        "recall_id": 0.9979879,
+        "recall_ood": 0.9852399,
+        "macro_f1": 0.9928543,
+        "auroc_ood": 0.9994432,
+        "auprc_ood": 0.9990704,
+        "short_id_n": 126,
+        "short_id_accepted": 126
+      },
+      "scope_model_research_only": {
+        "n": 768,
+        "confusion": [
+          [
+            373,
+            124
+          ],
+          [
+            10,
+            261
+          ]
+        ],
+        "frr": 0.249497,
+        "far": 0.0369004,
+        "recall_id": 0.750503,
+        "recall_ood": 0.9630996,
+        "macro_f1": 0.8217295,
+        "auroc_ood": 0.8879253,
+        "auprc_ood": 0.6672739,
+        "short_id_n": 126,
+        "short_id_accepted": 67
+      },
+      "overlay_conservative": {
+        "n": 768,
+        "confusion": [
+          [
+            443,
+            54
+          ],
+          [
+            3,
+            268
+          ]
+        ],
+        "frr": 0.1086519,
+        "far": 0.0110701,
+        "recall_id": 0.8913481,
+        "recall_ood": 0.9889299,
+        "macro_f1": 0.9217166,
+        "auroc_ood": 0.920486,
+        "auprc_ood": 0.7560135,
+        "short_id_n": 126,
+        "short_id_accepted": 104
+      },
+      "overlay_moderate": {
+        "n": 768,
+        "confusion": [
+          [
+            436,
+            61
+          ],
+          [
+            3,
+            268
+          ]
+        ],
+        "frr": 0.1227364,
+        "far": 0.0110701,
+        "recall_id": 0.8772636,
+        "recall_ood": 0.9889299,
+        "macro_f1": 0.9124786,
+        "auroc_ood": 0.9222791,
+        "auprc_ood": 0.7721281,
+        "short_id_n": 126,
+        "short_id_accepted": 100
+      },
+      "overlay_balanced": {
+        "n": 768,
+        "confusion": [
+          [
+            412,
+            85
+          ],
+          [
+            4,
+            267
+          ]
+        ],
+        "frr": 0.1710262,
+        "far": 0.0147601,
+        "recall_id": 0.8289738,
+        "recall_ood": 0.9852399,
+        "macro_f1": 0.879831,
+        "auroc_ood": 0.9002651,
+        "auprc_ood": 0.7397102,
+        "short_id_n": 126,
+        "short_id_accepted": 86
+      },
+      "overlay_reject_only": {
+        "n": 768,
+        "confusion": [
+          [
+            412,
+            85
+          ],
+          [
+            3,
+            268
+          ]
+        ],
+        "frr": 0.1710262,
+        "far": 0.0110701,
+        "recall_id": 0.8289738,
+        "recall_ood": 0.9889299,
+        "macro_f1": 0.8812416,
+        "auroc_ood": 0.9059894,
+        "auprc_ood": 0.7426679,
+        "short_id_n": 126,
+        "short_id_accepted": 86
+      }
+    },
+    "authored_qa": {
+      "char_c8": {
+        "n": 25,
+        "confusion": [
+          [
+            11,
+            0
+          ],
+          [
+            9,
+            5
+          ]
+        ],
+        "frr": 0,
+        "far": 0.6428571,
+        "recall_id": 1,
+        "recall_ood": 0.3571429,
+        "macro_f1": 0.6179966,
+        "auroc_ood": 0.6493506,
+        "auprc_ood": 0.7827921,
+        "short_id_n": 6,
+        "short_id_accepted": 6,
+        "families": {
+          "blind_appliances": {
+            "n": 1,
+            "correct": 1
+          },
+          "blind_asrstyle": {
+            "n": 1,
+            "correct": 1
+          },
+          "blind_checkout": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_code": {
+            "n": 2,
+            "correct": 1
+          },
+          "blind_colloquial": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_experience": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_math": {
+            "n": 2,
+            "correct": 1
+          },
+          "blind_noise": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_product": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_questions": {
+            "n": 1,
+            "correct": 0
+          },
+          "blind_request": {
+            "n": 2,
+            "correct": 0
+          },
+          "blind_schedule": {
+            "n": 5,
+            "correct": 1
+          },
+          "blind_service": {
+            "n": 1,
+            "correct": 1
+          }
+        }
+      },
+      "scope_model_research_only": {
+        "n": 25,
+        "confusion": [
+          [
+            10,
+            1
+          ],
+          [
+            0,
+            14
+          ]
+        ],
+        "frr": 0.0909091,
+        "far": 0,
+        "recall_id": 0.9090909,
+        "recall_ood": 1,
+        "macro_f1": 0.9589491,
+        "auroc_ood": 0.987013,
+        "auprc_ood": 0.9901361,
+        "short_id_n": 6,
+        "short_id_accepted": 5,
+        "families": {
+          "blind_appliances": {
+            "n": 1,
+            "correct": 1
+          },
+          "blind_asrstyle": {
+            "n": 1,
+            "correct": 1
+          },
+          "blind_checkout": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_code": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_colloquial": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_experience": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_math": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_noise": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_product": {
+            "n": 2,
+            "correct": 1
+          },
+          "blind_questions": {
+            "n": 1,
+            "correct": 1
+          },
+          "blind_request": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_schedule": {
+            "n": 5,
+            "correct": 5
+          },
+          "blind_service": {
+            "n": 1,
+            "correct": 1
+          }
+        }
+      },
+      "overlay_conservative": {
+        "n": 25,
+        "confusion": [
+          [
+            11,
+            0
+          ],
+          [
+            8,
+            6
+          ]
+        ],
+        "frr": 0,
+        "far": 0.5714286,
+        "recall_id": 1,
+        "recall_ood": 0.4285714,
+        "macro_f1": 0.6666667,
+        "auroc_ood": 0.6558442,
+        "auprc_ood": 0.7929962,
+        "short_id_n": 6,
+        "short_id_accepted": 6,
+        "families": {
+          "blind_appliances": {
+            "n": 1,
+            "correct": 1
+          },
+          "blind_asrstyle": {
+            "n": 1,
+            "correct": 1
+          },
+          "blind_checkout": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_code": {
+            "n": 2,
+            "correct": 1
+          },
+          "blind_colloquial": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_experience": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_math": {
+            "n": 2,
+            "correct": 1
+          },
+          "blind_noise": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_product": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_questions": {
+            "n": 1,
+            "correct": 0
+          },
+          "blind_request": {
+            "n": 2,
+            "correct": 0
+          },
+          "blind_schedule": {
+            "n": 5,
+            "correct": 2
+          },
+          "blind_service": {
+            "n": 1,
+            "correct": 1
+          }
+        }
+      },
+      "overlay_moderate": {
+        "n": 25,
+        "confusion": [
+          [
+            11,
+            0
+          ],
+          [
+            7,
+            7
+          ]
+        ],
+        "frr": 0,
+        "far": 0.5,
+        "recall_id": 1,
+        "recall_ood": 0.5,
+        "macro_f1": 0.7126437,
+        "auroc_ood": 0.7337662,
+        "auprc_ood": 0.8367514,
+        "short_id_n": 6,
+        "short_id_accepted": 6,
+        "families": {
+          "blind_appliances": {
+            "n": 1,
+            "correct": 1
+          },
+          "blind_asrstyle": {
+            "n": 1,
+            "correct": 1
+          },
+          "blind_checkout": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_code": {
+            "n": 2,
+            "correct": 1
+          },
+          "blind_colloquial": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_experience": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_math": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_noise": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_product": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_questions": {
+            "n": 1,
+            "correct": 0
+          },
+          "blind_request": {
+            "n": 2,
+            "correct": 0
+          },
+          "blind_schedule": {
+            "n": 5,
+            "correct": 2
+          },
+          "blind_service": {
+            "n": 1,
+            "correct": 1
+          }
+        }
+      },
+      "overlay_balanced": {
+        "n": 25,
+        "confusion": [
+          [
+            11,
+            0
+          ],
+          [
+            4,
+            10
+          ]
+        ],
+        "frr": 0,
+        "far": 0.2857143,
+        "recall_id": 1,
+        "recall_ood": 0.7142857,
+        "macro_f1": 0.8397436,
+        "auroc_ood": 0.9285714,
+        "auprc_ood": 0.9528912,
+        "short_id_n": 6,
+        "short_id_accepted": 6,
+        "families": {
+          "blind_appliances": {
+            "n": 1,
+            "correct": 1
+          },
+          "blind_asrstyle": {
+            "n": 1,
+            "correct": 1
+          },
+          "blind_checkout": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_code": {
+            "n": 2,
+            "correct": 1
+          },
+          "blind_colloquial": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_experience": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_math": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_noise": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_product": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_questions": {
+            "n": 1,
+            "correct": 0
+          },
+          "blind_request": {
+            "n": 2,
+            "correct": 1
+          },
+          "blind_schedule": {
+            "n": 5,
+            "correct": 4
+          },
+          "blind_service": {
+            "n": 1,
+            "correct": 1
+          }
+        }
+      },
+      "overlay_reject_only": {
+        "n": 25,
+        "confusion": [
+          [
+            11,
+            0
+          ],
+          [
+            4,
+            10
+          ]
+        ],
+        "frr": 0,
+        "far": 0.2857143,
+        "recall_id": 1,
+        "recall_ood": 0.7142857,
+        "macro_f1": 0.8397436,
+        "auroc_ood": 0.8441558,
+        "auprc_ood": 0.9162531,
+        "short_id_n": 6,
+        "short_id_accepted": 6,
+        "families": {
+          "blind_appliances": {
+            "n": 1,
+            "correct": 1
+          },
+          "blind_asrstyle": {
+            "n": 1,
+            "correct": 1
+          },
+          "blind_checkout": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_code": {
+            "n": 2,
+            "correct": 1
+          },
+          "blind_colloquial": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_experience": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_math": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_noise": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_product": {
+            "n": 2,
+            "correct": 2
+          },
+          "blind_questions": {
+            "n": 1,
+            "correct": 0
+          },
+          "blind_request": {
+            "n": 2,
+            "correct": 1
+          },
+          "blind_schedule": {
+            "n": 5,
+            "correct": 4
+          },
+          "blind_service": {
+            "n": 1,
+            "correct": 1
+          }
+        }
+      }
+    },
+    "v2_validation": {
+      "char_c8": {
+        "n": 33599,
+        "confusion": [
+          [
+            33563,
+            36
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "frr": 0.0010715,
+        "far": null,
+        "recall_id": 0.9989285,
+        "recall_ood": null,
+        "macro_f1": 0.499732,
+        "auroc_ood": null,
+        "auprc_ood": null,
+        "short_id_n": 252,
+        "short_id_accepted": 247,
+        "id_rejected_by_sentiment": {
+          "0": 18,
+          "1": 6,
+          "2": 12
+        }
+      },
+      "scope_model_research_only": {
+        "n": 33599,
+        "confusion": [
+          [
+            33518,
+            81
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "frr": 0.0024108,
+        "far": null,
+        "recall_id": 0.9975892,
+        "recall_ood": null,
+        "macro_f1": 0.4993966,
+        "auroc_ood": null,
+        "auprc_ood": null,
+        "short_id_n": 252,
+        "short_id_accepted": 224,
+        "id_rejected_by_sentiment": {
+          "0": 42,
+          "1": 10,
+          "2": 29
+        }
+      },
+      "overlay_conservative": {
+        "n": 33599,
+        "confusion": [
+          [
+            33562,
+            37
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "frr": 0.0011012,
+        "far": null,
+        "recall_id": 0.9988988,
+        "recall_ood": null,
+        "macro_f1": 0.4997245,
+        "auroc_ood": null,
+        "auprc_ood": null,
+        "short_id_n": 252,
+        "short_id_accepted": 247,
+        "id_rejected_by_sentiment": {
+          "0": 18,
+          "1": 6,
+          "2": 13
+        }
+      },
+      "overlay_moderate": {
+        "n": 33599,
+        "confusion": [
+          [
+            33560,
+            39
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "frr": 0.0011607,
+        "far": null,
+        "recall_id": 0.9988393,
+        "recall_ood": null,
+        "macro_f1": 0.4997096,
+        "auroc_ood": null,
+        "auprc_ood": null,
+        "short_id_n": 252,
+        "short_id_accepted": 246,
+        "id_rejected_by_sentiment": {
+          "0": 20,
+          "1": 6,
+          "2": 13
+        }
+      },
+      "overlay_balanced": {
+        "n": 33599,
+        "confusion": [
+          [
+            33544,
+            55
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "frr": 0.001637,
+        "far": null,
+        "recall_id": 0.998363,
+        "recall_ood": null,
+        "macro_f1": 0.4995904,
+        "auroc_ood": null,
+        "auprc_ood": null,
+        "short_id_n": 252,
+        "short_id_accepted": 240,
+        "id_rejected_by_sentiment": {
+          "0": 28,
+          "1": 10,
+          "2": 17
+        }
+      },
+      "overlay_reject_only": {
+        "n": 33599,
+        "confusion": [
+          [
+            33543,
+            56
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "frr": 0.0016667,
+        "far": null,
+        "recall_id": 0.9983333,
+        "recall_ood": null,
+        "macro_f1": 0.499583,
+        "auroc_ood": null,
+        "auprc_ood": null,
+        "short_id_n": 252,
+        "short_id_accepted": 239,
+        "id_rejected_by_sentiment": {
+          "0": 28,
+          "1": 10,
+          "2": 18
+        }
+      }
+    }
+  },
+  "fit_s": 120.503,
+  "full_v2_available": true,
+  "release_eligible": false,
+  "elapsed_s": 247.994,
+  "peak_rss_mib": 2702.05
+}
