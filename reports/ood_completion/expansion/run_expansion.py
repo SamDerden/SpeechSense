@@ -32,7 +32,7 @@ NATURAL_SHA = '9ff6923aaff081d7cc649e44806c4de382230c371b857f2ad7d196f0d5964dc6'
 C8_SHA = 'cba4fdb07f7402fcc2d57c1b1bf9e8d82b7dc110ea192a914d451888cc4dd3cf'
 MANIFEST_SHA = '6b77c12be084d73049717be709bfd10f60c002f55945a46cce53842a9ac74f61'
 QA_SOURCE_SHA = 'a1cc346039fec8d38f118fdcef809f893625c36a7d07cf78eed122328384926e'
-MASSIVE_SHA = '4de0f96feee65a01e0c5960709d0b4f022059d05daa7ad2a476fb858cd5a802a'
+MASSIVE_CSV_SHA = 'c8d2536d90c768939bcda340d07c09de0bd1a44d02b5060a172822fbf588e56a'
 SHORT_SHA = '55123d1fbd123fc7ef235c82a2f286ca07b5b47b347beef51185b73b1c1d92f3'
 DATA_SHA = 'd1f480ee08254e923bce373011aade3003fdb331b44c16b7ee829a5d3a7d79d7'
 SHA = lambda b: hashlib.sha256(b).hexdigest()
@@ -101,7 +101,10 @@ def public_development(archive):
 
 def massive_train(path, archive):
     import gzip
-    verified(path,MASSIVE_SHA)
+    with gzip.open(path,'rb') as f:
+        csv_bytes=f.read(1_000_001)
+    if len(csv_bytes)>1_000_000 or SHA(csv_bytes)!=MASSIVE_CSV_SHA:
+        raise ValueError('Unexpected public weak Train bytes')
     all_old_groups = set()
     with archive.open('public/external_sample.jsonl') as f:
         for raw in f:
@@ -111,7 +114,7 @@ def massive_train(path, archive):
                 raise ValueError('Missing source group metadata')
             all_old_groups.add(str(json.loads(m.group(1))))
     eligible = []
-    with gzip.open(path,'rt',encoding='utf-8',newline='') as f:
+    with io.StringIO(csv_bytes.decode('utf-8'),newline='') as f:
         for record in csv.DictReader(f):
             g = record['group_id']
             if (not g.startswith('massive:') or g in all_old_groups or
