@@ -265,6 +265,11 @@ def main(args):
         if sum(len(r.text)<=30 for r in extra['validation']) != 252:
             raise ValueError('Frozen short slice does not match historic reference')
         sets['v2_validation']=extra['validation']
+    if args.source_qa_only:
+        if 'independent_source_qa' not in sets:
+            raise ValueError('--source-qa-only requires --source-qa')
+        sets = {'independent_source_qa': sets['independent_source_qa']}
+        variants = {k:variants[k] for k in ('char_c8','overlay_moderate')}
     report={'protocol':'development_only_no_test_no_deploy',
             'model_train_unique_n':len(train),
             'training_per_label':dict(Counter(r.label for r in train)),
@@ -299,4 +304,5 @@ if __name__=='__main__':
     p.add_argument('--short-v2',type=Path)
     p.add_argument('--massive',type=Path)
     p.add_argument('--source-qa',type=Path)
+    p.add_argument('--source-qa-only',action='store_true')
     main(p.parse_args())
