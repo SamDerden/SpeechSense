@@ -70,11 +70,23 @@ def load_member(directory):
 def load_runtime(path,digest):
     from server.app import Runtime,verify_model_manifest
     from server.demo_app import load_demo_ood
-    # Verify all expected model bytes before starting any model deserialization.
-    rows=load_config(path,digest)
-    for directory,check,version in rows: verify_model_manifest(directory,check,version)
-    reason=load_demo_ood(os.environ['SPEECHSENSE_OOD_PATH'],os.environ['SPEECHSENSE_OOD_SHA256'],os.environ['SPEECHSENSE_OOD_FORMAT'])
-    models=[load_member(row[0]) for row in rows]
+    # Stage-only diagnostics; never emit paths, credentials, or request data.
+    stage="configuration"
+    try:
+        rows=load_config(path,digest)
+        stage="manifest"
+        for directory,check,version in rows: verify_model_manifest(directory,check,version)
+        stage="ood"
+        reason=load_demo_ood(os.environ['SPEECHSENSE_OOD_PATH'],os.environ['SPEECHSENSE_OOD_SHA256'],os.environ['SPEECHSENSE_OOD_FORMAT'])
+        models=[]
+        for name, row in zip(MEMBERS, rows):
+            stage="load_"+name
+            models.append(load_member(row[0]))
+    except Exception as exc:
+        known = ("Char C8 does not match the reviewed research policy", "Private demo allows only the pinned portable Char C8 artifact", "member label mismatch", "Incompatible model manifest", "Incomplete or unexpected model files")
+        reason = str(exc) if str(exc) in known else ""
+        print("WEIGHTED_BOOT_FAILURE", stage, type(exc).__name__, reason, flush=True)
+        raise
     return Runtime(lambda text:weighted(fn(text) for fn in models),lambda text:reason(text) is not None,VERSION,None,(0.,0.,0.),reason,os.environ['SPEECHSENSE_OOD_SHA256'])
 def factory():
     from hmac import compare_digest
