@@ -1,0 +1,77 @@
+{
+  "protocol": "development_only_no_test_no_deploy",
+  "model_train_unique_n": 45162,
+  "training_per_label": {
+    "0": 40085,
+    "1": 5077
+  },
+  "training_provenance": {
+    "authored_template_v2": 162,
+    "verified_v2_train_reviews": 720,
+    "tatoeba-deu": 10,
+    "tatoeba-eng": 121,
+    "massive-en-US": 125,
+    "tatoeba-ukr": 116,
+    "cpython": 92,
+    "synthetic_author_v1": 2311,
+    "massive_ru_train_weak_ood": 3303,
+    "v2:train:0": 12815,
+    "v2:train:1": 12589,
+    "v2:train:2": 12798
+  },
+  "authored_case_count_raw": 2311,
+  "ambiguous_context_required_count": 14,
+  "comparison": {
+    "independent_source_qa": {
+      "char_c8": {
+        "n": 19,
+        "confusion": [
+          [
+            0,
+            0
+          ],
+          [
+            19,
+            0
+          ]
+        ],
+        "frr": null,
+        "far": 1,
+        "recall_id": null,
+        "recall_ood": 0,
+        "macro_f1": 0,
+        "auroc_ood": null,
+        "auprc_ood": null,
+        "short_id_n": 0,
+        "short_id_accepted": 0
+      },
+      "overlay_moderate": {
+        "n": 19,
+        "confusion": [
+          [
+            0,
+            0
+          ],
+          [
+            19,
+            0
+          ]
+        ],
+        "frr": null,
+        "far": 1,
+        "recall_id": null,
+        "recall_ood": 0,
+        "macro_f1": 0,
+        "auroc_ood": null,
+        "auprc_ood": null,
+        "short_id_n": 0,
+        "short_id_accepted": 0
+      }
+    }
+  },
+  "fit_s": 118.304,
+  "full_v2_available": true,
+  "release_eligible": false,
+  "elapsed_s": 144.819,
+  "peak_rss_mib": 2708.78
+}
