@@ -131,7 +131,7 @@ def fit(base, pairs):
     h=sha256()
     for _, part in v.transformer_list:
         vocab=part.vec_.vocabulary_ if isinstance(part,BoundaryFeatures) else part.vocabulary_
-        h.update(json.dumps(vocab,sort_keys=True,ensure_ascii=False,separators=(',',':')).encode())
+        h.update(json.dumps({k:int(i) for k,i in vocab.items()},sort_keys=True,ensure_ascii=False,separators=(',',':')).encode())
         if hasattr(part,'idf_'):
             h.update(part.idf_.astype('<f8').tobytes())
     for z in (m.coef_,m.intercept_):
