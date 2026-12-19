@@ -1,0 +1,215 @@
+{
+  "freeze": {
+    "config": {
+      "rescue_p_ood_lte": null,
+      "c8_rescue_ceiling": 0.42,
+      "guard_p_ood_gte": 0.97,
+      "cal_saved_reviews": 0,
+      "cal_additional_ood_blocked": 195
+    },
+    "residual_model_sha": [
+      "bef7af7967ed142acd92410647f9de05edd95361f0f4fdc5343c79f91475342d",
+      "358d24786bef843771f12cb2c3445bb3669ad77ccdaace01b9cfb1d5d1f8b584"
+    ],
+    "baseline_sha": "cba4fdb07f7402fcc2d57c1b1bf9e8d82b7dc110ea192a914d451888cc4dd3cf",
+    "threshold": 0.2750000000000001,
+    "n_train_base": 7709,
+    "train_by_source": {
+      "v2:train:2": 1816,
+      "v2:train:0": 1861,
+      "v2:train:1": 1479,
+      "massive_ru_train_weak_ood": 2433,
+      "authored_template_v2": 120
+    },
+    "n_calibration_train_derived": 2614,
+    "cal_by_source": {
+      "v2:train:2": 631,
+      "v2:train:0": 612,
+      "v2:train:1": 459,
+      "massive_ru_train_weak_ood": 870,
+      "authored_template_v2": 42
+    },
+    "n_authored_train_pairs": 99,
+    "authored_train_digest": "d97834eebede6bc25ab25bb56e76f764cd17f5d4288ed4aba751ccc97a61959d"
+  },
+  "comparisons": {
+    "train_derived_calibration": {
+      "n": 2614,
+      "short_review_n": 254,
+      "short_base_retained": 252,
+      "short_candidate_retained": 252,
+      "short_ood_n": 401,
+      "base_confusion": [
+        [
+          1695,
+          7
+        ],
+        [
+          859,
+          53
+        ]
+      ],
+      "candidate_confusion": [
+        [
+          1695,
+          7
+        ],
+        [
+          664,
+          248
+        ]
+      ],
+      "changed": {
+        "rescued_reviews": 0,
+        "new_ood_passthroughs": 0,
+        "new_reviews_rejected": 0,
+        "new_ood_rejected": 195
+      }
+    },
+    "frozen_v2_short": {
+      "n": 252,
+      "short_review_n": 252,
+      "short_base_retained": 247,
+      "short_candidate_retained": 247,
+      "short_ood_n": 0,
+      "base_confusion": [
+        [
+          247,
+          5
+        ],
+        [
+          0,
+          0
+        ]
+      ],
+      "candidate_confusion": [
+        [
+          247,
+          5
+        ],
+        [
+          0,
+          0
+        ]
+      ],
+      "changed": {
+        "rescued_reviews": 0,
+        "new_ood_passthroughs": 0,
+        "new_reviews_rejected": 0,
+        "new_ood_rejected": 0
+      }
+    },
+    "legacy_development": {
+      "n": 768,
+      "short_review_n": 126,
+      "short_base_retained": 126,
+      "short_candidate_retained": 111,
+      "short_ood_n": 132,
+      "base_confusion": [
+        [
+          496,
+          1
+        ],
+        [
+          4,
+          267
+        ]
+      ],
+      "candidate_confusion": [
+        [
+          481,
+          16
+        ],
+        [
+          4,
+          267
+        ]
+      ],
+      "changed": {
+        "rescued_reviews": 0,
+        "new_ood_passthroughs": 0,
+        "new_reviews_rejected": 15,
+        "new_ood_rejected": 0
+      }
+    },
+    "independent_authored_pairs": {
+      "n": 110,
+      "short_review_n": 47,
+      "short_base_retained": 47,
+      "short_candidate_retained": 47,
+      "short_ood_n": 53,
+      "base_confusion": [
+        [
+          55,
+          0
+        ],
+        [
+          55,
+          0
+        ]
+      ],
+      "candidate_confusion": [
+        [
+          55,
+          0
+        ],
+        [
+          47,
+          8
+        ]
+      ],
+      "changed": {
+        "rescued_reviews": 0,
+        "new_ood_passthroughs": 0,
+        "new_reviews_rejected": 0,
+        "new_ood_rejected": 8
+      },
+      "retained_pairs": 55,
+      "dropped_pairs": {
+        "shared_anchor": 5
+      }
+    },
+    "fresh_controlled_paraphrases": {
+      "n": 20,
+      "short_review_n": 10,
+      "short_base_retained": 10,
+      "short_candidate_retained": 10,
+      "short_ood_n": 10,
+      "base_confusion": [
+        [
+          10,
+          0
+        ],
+        [
+          10,
+          0
+        ]
+      ],
+      "candidate_confusion": [
+        [
+          10,
+          0
+        ],
+        [
+          5,
+          5
+        ]
+      ],
+      "changed": {
+        "rescued_reviews": 0,
+        "new_ood_passthroughs": 0,
+        "new_reviews_rejected": 0,
+        "new_ood_rejected": 5
+      }
+    }
+  },
+  "screening_checks": {
+    "minimum_250_short_reviews": false,
+    "no_new_legacy_ood_passthroughs": true,
+    "no_new_legacy_review_rejections": false,
+    "independent_source_audited": false,
+    "independent_source_not_degraded": false,
+    "independent_source_substantial_ood_detection": false
+  },
+  "production_eligible": false
+}
