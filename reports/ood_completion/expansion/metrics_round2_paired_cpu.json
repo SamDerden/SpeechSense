@@ -1,0 +1,540 @@
+{
+  "freeze": {
+    "threshold_standalone": 0.5,
+    "threshold_overlay": 0.82,
+    "threshold_strict_overlay": 0.95,
+    "base_c8": "cba4fdb07f7402fcc2d57c1b1bf9e8d82b7dc110ea192a914d451888cc4dd3cf",
+    "without_pairs": "90e3225d64131a1d2a53e1f9c12cacbfeb1c5fc0f58508de913ce30c4d61e18c",
+    "with_pairs": "6ad6cce7d2ef92febb485a64c8bdc6683bae98951a0f4dedbf61799379afd436",
+    "pair_dataset_sha": "d97834eebede6bc25ab25bb56e76f764cd17f5d4288ed4aba751ccc97a61959d",
+    "n_train_base": 10323,
+    "n_train_pairs": 99,
+    "n_train_base_reviews": 6858
+  },
+  "provenance": "authored_synthetic_pairs_plus_existing_approved_train",
+  "base_train_sources": {
+    "v2:train:2": 2445,
+    "v2:train:0": 2473,
+    "v2:train:1": 1940,
+    "massive_ru_train_weak_ood": 3303,
+    "authored_template_v2": 162
+  },
+  "pair_training_families": {
+    "household_mixed": 15,
+    "scheduling": 12,
+    "logistics": 12,
+    "shop_service": 12,
+    "hospitality": 12,
+    "transport": 12,
+    "query_mixed": 12,
+    "anchor_context": 12
+  },
+  "pair_training_review_tone": {
+    "negative": 34,
+    "positive": 35,
+    "neutral": 30
+  },
+  "authored_pairs_raw": 99,
+  "authored_review_short_n": 98,
+  "authored_ood_short_n": 99,
+  "audit_original_pairs": 60,
+  "audit_retained_pairs": 55,
+  "audit_drops": {
+    "shared_anchor": 5
+  },
+  "audit_original_families": 10,
+  "audit_retained_families": 10,
+  "fit_seconds": {
+    "without_pairs": 14.933,
+    "with_pairs": 15.218
+  },
+  "comparisons": {
+    "independent_authored_pairs": {
+      "char_C8": {
+        "n": 110,
+        "confusion": [
+          [
+            55,
+            0
+          ],
+          [
+            55,
+            0
+          ]
+        ],
+        "frr": 0,
+        "far": 1,
+        "recall_id": 1,
+        "recall_ood": 0,
+        "macro_f1": 0.3333333,
+        "auroc_ood": 0.5067769,
+        "auprc_ood": 0.5406733,
+        "short_id_n": 47,
+        "short_id_accepted": 47,
+        "pairs_both_correct": 0,
+        "within_pair_correct_ranking": 26,
+        "family_pairs_correct": {
+          "app": 0,
+          "cafe": 0,
+          "household": 0,
+          "meeting": 0,
+          "parcel": 0,
+          "product": 0,
+          "question": 0,
+          "service": 0,
+          "transport": 0,
+          "usage": 0
+        }
+      },
+      "no_pairs_standalone": {
+        "n": 110,
+        "confusion": [
+          [
+            52,
+            3
+          ],
+          [
+            37,
+            18
+          ]
+        ],
+        "frr": 0.0545455,
+        "far": 0.6727273,
+        "recall_id": 0.9454545,
+        "recall_ood": 0.3272727,
+        "macro_f1": 0.5979532,
+        "auroc_ood": 0.642314,
+        "auprc_ood": 0.738808,
+        "short_id_n": 47,
+        "short_id_accepted": 44,
+        "pairs_both_correct": 17,
+        "within_pair_correct_ranking": 36,
+        "family_pairs_correct": {
+          "app": 2,
+          "cafe": 4,
+          "household": 1,
+          "meeting": 4,
+          "parcel": 1,
+          "product": 1,
+          "question": 1,
+          "service": 1,
+          "transport": 1,
+          "usage": 1
+        }
+      },
+      "with_pairs_standalone": {
+        "n": 110,
+        "confusion": [
+          [
+            54,
+            1
+          ],
+          [
+            32,
+            23
+          ]
+        ],
+        "frr": 0.0181818,
+        "far": 0.5818182,
+        "recall_id": 0.9818182,
+        "recall_ood": 0.4181818,
+        "macro_f1": 0.674118,
+        "auroc_ood": 0.72,
+        "auprc_ood": 0.7909073,
+        "short_id_n": 47,
+        "short_id_accepted": 46,
+        "pairs_both_correct": 22,
+        "within_pair_correct_ranking": 38,
+        "family_pairs_correct": {
+          "app": 2,
+          "cafe": 4,
+          "household": 2,
+          "meeting": 5,
+          "parcel": 1,
+          "product": 2,
+          "question": 2,
+          "service": 2,
+          "transport": 1,
+          "usage": 1
+        }
+      },
+      "no_pairs_overlay": {
+        "n": 110,
+        "confusion": [
+          [
+            55,
+            0
+          ],
+          [
+            45,
+            10
+          ]
+        ],
+        "frr": 0,
+        "far": 0.8181818,
+        "recall_id": 1,
+        "recall_ood": 0.1818182,
+        "macro_f1": 0.5086849,
+        "auroc_ood": 0.597686,
+        "auprc_ood": 0.6708598,
+        "short_id_n": 47,
+        "short_id_accepted": 47,
+        "pairs_both_correct": 10,
+        "within_pair_correct_ranking": 32,
+        "family_pairs_correct": {
+          "app": 2,
+          "cafe": 3,
+          "household": 1,
+          "meeting": 1,
+          "parcel": 0,
+          "product": 1,
+          "question": 1,
+          "service": 0,
+          "transport": 0,
+          "usage": 1
+        }
+      },
+      "with_pairs_overlay": {
+        "n": 110,
+        "confusion": [
+          [
+            55,
+            0
+          ],
+          [
+            39,
+            16
+          ]
+        ],
+        "frr": 0,
+        "far": 0.7090909,
+        "recall_id": 1,
+        "recall_ood": 0.2909091,
+        "macro_f1": 0.5944796,
+        "auroc_ood": 0.6142149,
+        "auprc_ood": 0.7029678,
+        "short_id_n": 47,
+        "short_id_accepted": 47,
+        "pairs_both_correct": 16,
+        "within_pair_correct_ranking": 34,
+        "family_pairs_correct": {
+          "app": 2,
+          "cafe": 4,
+          "household": 1,
+          "meeting": 3,
+          "parcel": 0,
+          "product": 2,
+          "question": 1,
+          "service": 1,
+          "transport": 1,
+          "usage": 1
+        }
+      },
+      "with_pairs_strict_overlay": {
+        "n": 110,
+        "confusion": [
+          [
+            55,
+            0
+          ],
+          [
+            46,
+            9
+          ]
+        ],
+        "frr": 0,
+        "far": 0.8363636,
+        "recall_id": 1,
+        "recall_ood": 0.1636364,
+        "macro_f1": 0.4931891,
+        "auroc_ood": 0.5867769,
+        "auprc_ood": 0.657736,
+        "short_id_n": 47,
+        "short_id_accepted": 47,
+        "pairs_both_correct": 9,
+        "within_pair_correct_ranking": 31,
+        "family_pairs_correct": {
+          "app": 2,
+          "cafe": 2,
+          "household": 1,
+          "meeting": 1,
+          "parcel": 0,
+          "product": 1,
+          "question": 1,
+          "service": 0,
+          "transport": 0,
+          "usage": 1
+        }
+      }
+    },
+    "legacy_development": {
+      "char_C8": {
+        "n": 768,
+        "confusion": [
+          [
+            496,
+            1
+          ],
+          [
+            4,
+            267
+          ]
+        ],
+        "frr": 0.0020121,
+        "far": 0.0147601,
+        "recall_id": 0.9979879,
+        "recall_ood": 0.9852399,
+        "macro_f1": 0.9928543,
+        "auroc_ood": 0.9994432,
+        "auprc_ood": 0.9990704,
+        "short_id_n": 126,
+        "short_id_accepted": 126
+      },
+      "no_pairs_standalone": {
+        "n": 768,
+        "confusion": [
+          [
+            410,
+            87
+          ],
+          [
+            72,
+            199
+          ]
+        ],
+        "frr": 0.1750503,
+        "far": 0.2656827,
+        "recall_id": 0.8249497,
+        "recall_ood": 0.7343173,
+        "macro_f1": 0.7760658,
+        "auroc_ood": 0.8117858,
+        "auprc_ood": 0.5538681,
+        "short_id_n": 126,
+        "short_id_accepted": 89
+      },
+      "with_pairs_standalone": {
+        "n": 768,
+        "confusion": [
+          [
+            411,
+            86
+          ],
+          [
+            92,
+            179
+          ]
+        ],
+        "frr": 0.1730382,
+        "far": 0.3394834,
+        "recall_id": 0.8269618,
+        "recall_ood": 0.6605166,
+        "macro_f1": 0.7449552,
+        "auroc_ood": 0.8042053,
+        "auprc_ood": 0.5438296,
+        "short_id_n": 126,
+        "short_id_accepted": 89
+      },
+      "no_pairs_overlay": {
+        "n": 768,
+        "confusion": [
+          [
+            433,
+            64
+          ],
+          [
+            4,
+            267
+          ]
+        ],
+        "frr": 0.1287726,
+        "far": 0.0147601,
+        "recall_id": 0.8712274,
+        "recall_ood": 0.9852399,
+        "macro_f1": 0.907119,
+        "auroc_ood": 0.887272,
+        "auprc_ood": 0.6562729,
+        "short_id_n": 126,
+        "short_id_accepted": 100
+      },
+      "with_pairs_overlay": {
+        "n": 768,
+        "confusion": [
+          [
+            432,
+            65
+          ],
+          [
+            4,
+            267
+          ]
+        ],
+        "frr": 0.1307847,
+        "far": 0.0147601,
+        "recall_id": 0.8692153,
+        "recall_ood": 0.9852399,
+        "macro_f1": 0.9058086,
+        "auroc_ood": 0.8840868,
+        "auprc_ood": 0.6474736,
+        "short_id_n": 126,
+        "short_id_accepted": 100
+      },
+      "with_pairs_strict_overlay": {
+        "n": 768,
+        "confusion": [
+          [
+            449,
+            48
+          ],
+          [
+            4,
+            267
+          ]
+        ],
+        "frr": 0.0965795,
+        "far": 0.0147601,
+        "recall_id": 0.9034205,
+        "recall_ood": 0.9852399,
+        "macro_f1": 0.928263,
+        "auroc_ood": 0.9054437,
+        "auprc_ood": 0.6695727,
+        "short_id_n": 126,
+        "short_id_accepted": 108
+      }
+    },
+    "v2_validation": {
+      "char_C8": {
+        "n": 33599,
+        "confusion": [
+          [
+            33563,
+            36
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "frr": 0.0010715,
+        "far": null,
+        "recall_id": 0.9989285,
+        "recall_ood": null,
+        "macro_f1": 0.499732,
+        "auroc_ood": null,
+        "auprc_ood": null,
+        "short_id_n": 252,
+        "short_id_accepted": 247
+      },
+      "no_pairs_standalone": {
+        "n": 33599,
+        "confusion": [
+          [
+            33549,
+            50
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "frr": 0.0014881,
+        "far": null,
+        "recall_id": 0.9985119,
+        "recall_ood": null,
+        "macro_f1": 0.4996277,
+        "auroc_ood": null,
+        "auprc_ood": null,
+        "short_id_n": 252,
+        "short_id_accepted": 237
+      },
+      "with_pairs_standalone": {
+        "n": 33599,
+        "confusion": [
+          [
+            33544,
+            55
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "frr": 0.001637,
+        "far": null,
+        "recall_id": 0.998363,
+        "recall_ood": null,
+        "macro_f1": 0.4995904,
+        "auroc_ood": null,
+        "auprc_ood": null,
+        "short_id_n": 252,
+        "short_id_accepted": 233
+      },
+      "no_pairs_overlay": {
+        "n": 33599,
+        "confusion": [
+          [
+            33558,
+            41
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "frr": 0.0012203,
+        "far": null,
+        "recall_id": 0.9987797,
+        "recall_ood": null,
+        "macro_f1": 0.4996947,
+        "auroc_ood": null,
+        "auprc_ood": null,
+        "short_id_n": 252,
+        "short_id_accepted": 246
+      },
+      "with_pairs_overlay": {
+        "n": 33599,
+        "confusion": [
+          [
+            33556,
+            43
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "frr": 0.0012798,
+        "far": null,
+        "recall_id": 0.9987202,
+        "recall_ood": null,
+        "macro_f1": 0.4996798,
+        "auroc_ood": null,
+        "auprc_ood": null,
+        "short_id_n": 252,
+        "short_id_accepted": 245
+      },
+      "with_pairs_strict_overlay": {
+        "n": 33599,
+        "confusion": [
+          [
+            33563,
+            36
+          ],
+          [
+            0,
+            0
+          ]
+        ],
+        "frr": 0.0010715,
+        "far": null,
+        "recall_id": 0.9989285,
+        "recall_ood": null,
+        "macro_f1": 0.499732,
+        "auroc_ood": null,
+        "auprc_ood": null,
+        "short_id_n": 252,
+        "short_id_accepted": 247
+      }
+    }
+  },
+  "production_eligible": false
+}
