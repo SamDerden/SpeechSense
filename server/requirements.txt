@@ -10,3 +10,5 @@ scikit-learn==1.8.0
 sentencepiece==0.2.3
 faster-whisper==1.2.1
 ctranslate2==4.9.3
+
+boto3==1.42.25
